@@ -150,7 +150,9 @@ void main()
         fragnormal = normalize(Ngl * max(nDir.z, 0.05) + Tgl * nDir.x + Bgl * nDir.y);
 
     vec3  fragcolor    = ambient;
-    float reflectivity = param[1].z * glassShare;
+    // the glass under the snow reflects by the share of it which shows; under thick snow less than 1/64 of it, out of sight: none, so
+    // apply_lights() doesn't look the reflection up for nothing
+    float reflectivity = (glassShare >= (1.0 / 64.0)) ? param[1].z * glassShare : 0.0;
     float specularity  = (tex_color.r + tex_color.g + tex_color.b) * 0.5 * glassShare + snow_gloss * snowA;
     legacy_gloss();
 
@@ -164,7 +166,7 @@ void main()
         vec3  I = normalize(f_pos.xyz);
         float shadowSun = 0.0;
         if (shadow_tone < 1.0)
-            shadowSun = (1.0 - shadow_tone) * clamp(calc_shadow(), 0.0, 1.0);
+            shadowSun = (1.0 - shadow_tone) * ((sun_shadow_found >= 0.0) ? sun_shadow_found : clamp(calc_shadow(), 0.0, 1.0));   // apply_lights() traced it already
         float towards = max(dot(I, normalize(-lights[0].dir)), 0.0);
         float glow    = pow(towards, 3.0) * (1.0 - shadowSun);
         fragcolor += lights[0].color * lights[0].intensity * glow * snow_translucency * (snowTr / max(snowA, 1e-3)) * albedo * snowA;

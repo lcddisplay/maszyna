@@ -87,6 +87,9 @@ const float AO_SURFACE_MATCH = 0.05;
 
 // how many more lamps and headlights the fragment traces contact shadows to, see add_headlights()
 int contact_shadow_budget = 0;
+// the shadow of the sun shade_surface() found for the fragment (0..1), -1 before it looks: a shader lighting the fragment once
+// more by the sun (the glow of the snow on the glass) takes it from here instead of tracing it again
+float sun_shadow_found = -1.0;
 
 // contact shadow of a light in direction Light_dir (view space, towards the light), 0..1: whether the depth of the scene drawn
 // before the colour (scene_depth) holds a surface between the fragment and a point up to Length metres towards the light. it
@@ -1085,10 +1088,14 @@ vec3 shade_surface(vec3 fragcolor, vec3 fragnormal, vec3 texturecolor, float ref
     if (!matte)
     {
         // the sky the surface would reflect is held back as the sky which lights it
-        envcolor = reflection_surroundings(fragnormal, env_roughness) * skyoccl.x;
-        // inside the cab the cab is what the surroundings are, where the probe holds it
-        if (cabprobe && (cab_probe_params.y > 0.0))
-            envcolor = cab_probe_reflection(envcolor, fragnormal, env_roughness, cabambient);
+        // only taken times cubemap_share below: not looked up where the material reflects none of it (a glass under thick snow)
+        if (cubemap_share > 0.0)
+        {
+            envcolor = reflection_surroundings(fragnormal, env_roughness) * skyoccl.x;
+            // inside the cab the cab is what the surroundings are, where the probe holds it
+            if (cabprobe && (cab_probe_params.y > 0.0))
+                envcolor = cab_probe_reflection(envcolor, fragnormal, env_roughness, cabambient);
+        }
         // not in the occupied cab: it is drawn after the depth the rays are traced through, so a ray from its glass or a shiny part
         // of its desk passes through the cab to the scenery outside, and takes the colour of the last frame there, the inside of
         // the cab, the view out or the glass itself, jumping from one to another as the camera moves (the glass blinks seen from
@@ -1151,6 +1158,8 @@ vec3 shade_surface(vec3 fragcolor, vec3 fragnormal, vec3 texturecolor, float ref
     float shadow = 0.0;
     if (shadowtone < 1.0)
         shadow = clamp(calc_shadow(), 0.0, 1.0);
+    if (shadowtone < 1.0)
+        sun_shadow_found = shadow;
 
     // the environment map knows nothing of what shades the fragment: it is dimmed a little in the shadow of the sun (the scene the
     // reflection finds is lit as it is)

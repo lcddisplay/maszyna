@@ -872,11 +872,15 @@ namespace gl
     const size_t WATER_LAYER_INFO_SIZE = 32;
     const size_t WATER_LAYER_OFFSET = WATER_LAYER_INFO_OFFSET + WATER_LAYER_INFO_SIZE * WATER_SLOTS;
     const size_t WATER_LAYER_SIZE = 16 * static_cast<size_t>(WATER_LAYER_TEXELS);
-    const size_t WATER_STORAGE_SIZE = WATER_LAYER_OFFSET + WATER_LAYER_SIZE;
+    // the sprites of the snow of the glass with the layer worked out once a step (water_snowlayer.comp, snow_sprites.glsl snRecord):
+    // eight uint for every cell of the flakes (512 x 512) and of the five grids of the lumps (256 x 256 each)
+    const size_t WATER_SPRITES_OFFSET = WATER_LAYER_OFFSET + WATER_LAYER_SIZE;
+    const size_t WATER_SPRITES_SIZE = 32 * (512 * 512 + 5 * 256 * 256);
+    const size_t WATER_STORAGE_SIZE = WATER_SPRITES_OFFSET + WATER_SPRITES_SIZE;
     // the parts of a glass in the storage: its drops and what the passes keep of them, its map (the axes the second part), its
-    // cells and its paths, its header and its counts, its two maps of the snow, the layer of the snow (the one of the cab, laid
-    // anew whichever glass it goes to), (offset, size) in bytes
-    inline std::array<std::pair<size_t, size_t>, 14> water_slot_parts(size_t const Slot)
+    // cells and its paths, its header and its counts, its two maps of the snow, the layer of the snow and its sprites (the ones of
+    // the cab, laid anew whichever glass they go to), (offset, size) in bytes
+    inline std::array<std::pair<size_t, size_t>, 15> water_slot_parts(size_t const Slot)
     {
         auto const drops{static_cast<size_t>(WATER_DROPS)};
         auto const texels{static_cast<size_t>(WATER_MAP) * WATER_MAP};
@@ -895,7 +899,8 @@ namespace gl
                  {WATER_COUNTS_OFFSET + 16 * Slot, 16},
                  {WATER_SNOW_OFFSET + WATER_SNOW_SIZE * Slot, WATER_SNOW_SIZE},
                  {WATER_SNOW_OFFSET + WATER_SNOW_SIZE * (WATER_SLOTS + Slot), WATER_SNOW_SIZE},
-                 {WATER_LAYER_OFFSET, WATER_LAYER_SIZE}}};
+                 {WATER_LAYER_OFFSET, WATER_LAYER_SIZE},
+                 {WATER_SPRITES_OFFSET, WATER_SPRITES_SIZE}}};
     }
 
     // layout std140: the step of the simulation of the water on the windscreens (GLSL water_ubo), every vector in the space of the

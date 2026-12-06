@@ -228,45 +228,125 @@ lump_grid snGrid(int grid)
 
 const float SN_COVERED = 0.998;   // the snow over the pixel covering it: the sprites under it are not looked at
 
+// a sprite of the snow as the snow under it makes it: whether it is there, where and how it lies, how it looks. the same for every
+// pixel it covers, so water_snowlayer.comp works it out once a step for every cell (snow_record), and a pixel only places it
+struct sn_sprite
+{
+    bool  present;   // there at all (enough snow under it)
+    vec2  centre;    // its middle, in the cells of its list (the lumps: of their grid, shifted)
+    vec2  rot;       // its turn (cos, sin)
+    float flip;      // mirrored (-1) or not (1)
+    float aniso;     // squeezed across
+    float size;      // in cells
+    int   tile;      // of the atlas
+    float alpha;
+    vec3  tone;
+    float bend;      // how much it bends the picture behind
+};
+
+// the draws of the flake of a Cell, in the order they always came, so the flake doesn't change
+sn_sprite snFlakeDraws(ivec2 cell, out float chance, out float random)
+{
+    sn_sprite s;
+    uint seed = Hash(uvec3(uvec2(cell + 8192), 17u + 7u * uint(snSlot)));
+    s.centre = vec2(cell) + 0.15 + 0.7 * vec2(RandF(seed), RandF(seed));
+    chance = RandF(seed);
+    float ang = RandF(seed) * 6.2831853;
+    s.rot = vec2(cos(ang), sin(ang));
+    s.flip = (RandF(seed) < 0.5) ? -1.0 : 1.0;
+    float kind = RandF(seed);
+    random = RandF(seed);
+    s.size = mix(0.6, 1.0, RandF(seed));   // as big as it gets
+    int tile = min(int(kind * 4.0), 3);    // the small clump, the dots and the scattered crystals (tiles 0, 1, 6, 7)
+    s.tile = tile + ((tile < 2) ? 0 : 4);
+    s.aniso = 1.0;
+    s.present = true;
+    s.alpha = 0.0;
+    s.tone = vec3(1.0);
+    s.bend = 0.0;
+    return s;
+}
+
+// the flake of the draws S as the snow Q of the map under its middle makes it
+sn_sprite snFlakeSnow(sn_sprite s, float chance, float random, vec4 q)
+{
+    // only the dry snow has its flakes: no drops of the melted ones (the round drops and the wet lumps with their film, tiles 8, 9,
+    // 14, 15, aren't used)
+    bool drop = false;
+    bool crystal = (q.x >= 0.05);
+    s.present = crystal && (chance <= (drop ? snow_drops * smoothstep(0.03, 0.2, q.y) : snow_crystals));
+    s.size *= (drop ? mix(0.7, 1.4, smoothstep(0.03, 0.3, q.y)) : 1.0);
+    float white = snWhite(random, smoothstep(0.05, snow_cover * 3.0, q.x));
+    s.alpha = mix(snow_thin, 1.0, white);
+    s.tone = mix(snTone(q, random), vec3(1.0), white * 0.6);
+    s.bend = 1.0 - white;
+    return s;
+}
+
+// the draws of the lump of a Cell of a Grid, in the order they always came, so the lump doesn't change
+sn_sprite snLumpDraws(ivec2 cell, lump_grid grid, out float needsDraw, out float random)
+{
+    sn_sprite s;
+    uint seed = Hash(uvec3(uvec2(cell + 4096), grid.salt + 7u * uint(snSlot)));
+    s.centre = vec2(cell) + 0.1 + 0.8 * vec2(RandF(seed), RandF(seed));
+    needsDraw = RandF(seed);
+    s.present = (RandF(seed) < grid.share);
+    float ang = RandF(seed) * 6.2831853;
+    s.rot = vec2(cos(ang), sin(ang));
+    s.flip = (RandF(seed) < 0.5) ? -1.0 : 1.0;
+    s.tile = snLumpTile(grid.tiles + min(int(RandF(seed) * float(grid.count)), grid.count - 1));
+    random = RandF(seed);
+    s.aniso = mix(0.6, 1.0, RandF(seed));
+    s.size = mix(grid.size.x, grid.size.y, RandF(seed));   // as drawn, before it grows
+    s.alpha = 0.0;
+    s.tone = vec3(1.0);
+    s.bend = 0.0;
+    return s;
+}
+
+// the lump of the draws S of a Cell of a Grid as the snow Q of the map under its middle makes it
+sn_sprite snLumpSnow(sn_sprite s, ivec2 cell, lump_grid grid, float needsDraw, float random, vec4 q)
+{
+    // the snow it takes, sooner in a heap; the thicker the snow, the less the heaps show (it evens out over the glass)
+    float even = smoothstep(snow_cover * 3.0, snow_deep, q.x);
+    float needs = mix(grid.snow.x, grid.snow.y, needsDraw) * mix(mix(1.25, 0.75, snHeap(cell)), 1.0, even);
+    s.present = s.present && (q.x > needs);
+    s.size *= mix(snow_lump_grow.x, snow_lump_grow.y, smoothstep(needs, needs * 2.0 + 0.2, q.x));
+    // fading in over the first snow (no flicker on the edge), opaque when thick; the thick snow bends nothing
+    float deep = smoothstep(snow_cover * 3.0, snow_deep, q.x);
+    float white = snWhite(random, smoothstep(snow_cover, snow_deep, q.x));
+    s.alpha = smoothstep(needs, needs + 0.04, q.x) * mix(mix(snow_glassy, snow_lump_white, white), 1.0, deep);
+    s.tone = mix(snTone(q, random), vec3(1.0), white * 0.6);
+    s.bend = (1.0 - deep) * (1.0 - white);
+    return s;
+}
+
+// the sprite S laid over Acc at P (the place in the cells of its list), where it covers P; PerUV the cells in a unit of the uv
+void snLay(vec2 p, sn_sprite s, vec2 perUV, float pixelUV, inout sprite_acc acc)
+{
+    vec2 local;
+    if (s.present && snLocal(p, s.centre, s.size, vec2(1.0), s.rot, s.flip, s.aniso, local))
+        snSprite(local, s.tile, s.alpha, s.tone, s.rot, s.flip, snLod(pixelUV, s.size / max(perUV.x, perUV.y)), s.bend, acc);
+}
+
 // the dots and the drops, in cells of snow_flake_cell metres of the glass: in many of the cells holding a little dry snow a dot
 // or a small puff sits between the lumps, in some of those holding only water a drop of a melted flake. the flake of a Cell at P
 // (the place in cells): true when it is there and comes within Reach (cells) of P; laid over Acc where it covers P
 bool snFlakeCell(vec2 p, ivec2 cell, vec2 perUV, float pixelUV, float reach, inout sprite_acc acc)
 {
-    uint seed = Hash(uvec3(uvec2(cell + 8192), 17u + 7u * uint(snSlot)));
-    vec2 centre = vec2(cell) + 0.15 + 0.7 * vec2(RandF(seed), RandF(seed));
-    // every draw of the cell first, in the order they always came, so the flake doesn't change: the map is the costly part, so
-    // it is read only for a flake which, as big as it gets, covers the pixel
-    float chance = RandF(seed);
-    float ang = RandF(seed) * 6.2831853;
-    vec2 rot = vec2(cos(ang), sin(ang));
-    float flip = (RandF(seed) < 0.5) ? -1.0 : 1.0;
-    float kind = RandF(seed);
-    float random = RandF(seed);
-    float sizeDraw = mix(0.6, 1.0, RandF(seed));
+    float chance;
+    float random;
+    sn_sprite s = snFlakeDraws(cell, chance, random);
+    // the map is the costly part, so it is read only for a flake which, as big as it gets, covers the pixel
     vec2 local;
-    if (false == snLocal(p, centre, sizeDraw * 1.4 + 2.0 * reach, vec2(1.0), rot, flip, 1.0, local))
+    if (false == snLocal(p, s.centre, s.size * 1.4 + 2.0 * reach, vec2(1.0), s.rot, s.flip, 1.0, local))
         return false;
-    vec4 q = snSnowAt(centre / perUV);
-    // only the dry snow has its flakes: no drops of the melted ones (the round drops and the wet lumps with their film, tiles 8, 9,
-    // 14, 15, aren't used)
-    bool drop = false;
-    bool crystal = (q.x >= 0.05);
-    if (false == crystal)
+    s = snFlakeSnow(s, chance, random, snSnowAt(s.centre / perUV));
+    if (false == s.present)
         return false;
-    if (chance > (drop ? snow_drops * smoothstep(0.03, 0.2, q.y) : snow_crystals))
+    if (false == snLocal(p, s.centre, s.size + 2.0 * reach, vec2(1.0), s.rot, s.flip, 1.0, local))
         return false;
-    float size = sizeDraw * (drop ? mix(0.7, 1.4, smoothstep(0.03, 0.3, q.y)) : 1.0);
-    if (false == snLocal(p, centre, size + 2.0 * reach, vec2(1.0), rot, flip, 1.0, local))
-        return false;
-    if (false == snLocal(p, centre, size, vec2(1.0), rot, flip, 1.0, local))
-        return true;
-    int tile = min(int(kind * 4.0), 3);                    // the small clump, the dots and the scattered crystals (tiles 0, 1, 6, 7)
-    tile += (tile < 2) ? 0 : 4;
-    float white = snWhite(random, smoothstep(0.05, snow_cover * 3.0, q.x));
-    float alpha = mix(snow_thin, 1.0, white);
-    vec3 tone = mix(snTone(q, random), vec3(1.0), white * 0.6);
-    snSprite(local, tile, alpha, tone, rot, flip, snLod(pixelUV, size / max(perUV.x, perUV.y)), 1.0 - white, acc);
+    snLay(p, s, perUV, pixelUV, acc);
     return true;
 }
 
@@ -274,42 +354,89 @@ bool snFlakeCell(vec2 p, ivec2 cell, vec2 perUV, float pixelUV, float reach, ino
 // (cells) of P; laid over Acc where it covers P
 bool snLumpCell(vec2 p, ivec2 cell, vec2 perUV, lump_grid grid, float pixelUV, float reach, inout sprite_acc acc)
 {
-    uint seed = Hash(uvec3(uvec2(cell + 4096), grid.salt + 7u * uint(snSlot)));
-    vec2 centre = vec2(cell) + 0.1 + 0.8 * vec2(RandF(seed), RandF(seed));
-    // every draw of the cell first, in the order they always came, so the lump doesn't change: the map is the costly part, so it
-    // is read only for a lump which, as big as it grows, covers the pixel (most of the nine cells don't)
-    float needsDraw = RandF(seed);
-    if (RandF(seed) >= grid.share)
+    float needsDraw;
+    float random;
+    sn_sprite s = snLumpDraws(cell, grid, needsDraw, random);
+    if (false == s.present)
         return false;
-    float ang = RandF(seed) * 6.2831853;
-    vec2 rot = vec2(cos(ang), sin(ang));
-    float flip = (RandF(seed) < 0.5) ? -1.0 : 1.0;
-    int tile = snLumpTile(grid.tiles + min(int(RandF(seed) * float(grid.count)), grid.count - 1));
-    float random = RandF(seed);
-    float aniso = mix(0.6, 1.0, RandF(seed));
-    float sizeDraw = mix(grid.size.x, grid.size.y, RandF(seed));
+    // the map is the costly part, so it is read only for a lump which, as big as it grows, covers the pixel (most of the nine
+    // cells don't)
     vec2 local;
-    if (false == snLocal(p, centre, sizeDraw * snow_lump_grow.y + 2.0 * reach, vec2(1.0), rot, flip, aniso, local))
+    if (false == snLocal(p, s.centre, s.size * snow_lump_grow.y + 2.0 * reach, vec2(1.0), s.rot, s.flip, s.aniso, local))
         return false;
-    // the snow it takes, sooner in a heap
-    // the snow it takes, sooner in a heap; the thicker the snow, the less the heaps show (it evens out over the glass)
-    vec4 q = snSnowAt((centre - grid.shift) / perUV);
-    float even = smoothstep(snow_cover * 3.0, snow_deep, q.x);
-    float needs = mix(grid.snow.x, grid.snow.y, needsDraw) * mix(mix(1.25, 0.75, snHeap(cell)), 1.0, even);
-    if (q.x <= needs)
+    s = snLumpSnow(s, cell, grid, needsDraw, random, snSnowAt((s.centre - grid.shift) / perUV));
+    if (false == s.present)
         return false;
-    float size = sizeDraw * mix(snow_lump_grow.x, snow_lump_grow.y, smoothstep(needs, needs * 2.0 + 0.2, q.x));
-    if (false == snLocal(p, centre, size + 2.0 * reach, vec2(1.0), rot, flip, aniso, local))
+    if (false == snLocal(p, s.centre, s.size + 2.0 * reach, vec2(1.0), s.rot, s.flip, s.aniso, local))
         return false;
-    if (false == snLocal(p, centre, size, vec2(1.0), rot, flip, aniso, local))
-        return true;
-    // fading in over the first snow (no flicker on the edge), opaque when thick; the thick snow bends nothing
-    float deep = smoothstep(snow_cover * 3.0, snow_deep, q.x);
-    float white = snWhite(random, smoothstep(snow_cover, snow_deep, q.x));
-    float alpha = smoothstep(needs, needs + 0.04, q.x) * mix(mix(snow_glassy, snow_lump_white, white), 1.0, deep);
-    vec3 tone = mix(snTone(q, random), vec3(1.0), white * 0.6);
-    snSprite(local, tile, alpha, tone, rot, flip, snLod(pixelUV, size / max(perUV.x, perUV.y)), (1.0 - deep) * (1.0 - white), acc);
+    snLay(p, s, perUV, pixelUV, acc);
     return true;
+}
+
+// the sprites worked out once a step (water_snowlayer.comp), after the layer in the storage: a record of eight uint for every cell
+// of the flakes and of each grid of the lumps of the glass with the layer, in tables of SN_TABLE_FLAKES / SN_TABLE_LUMPS cells
+// square (5 m of the glass) the cells wrap around in. a pixel of the glass reads the sprites its texel lists from there instead of
+// drawing them and reading the map for each of them anew; a cell the table doesn't hold (its record is of another cell) is drawn
+// as before. a record: the cell (x, y, 16 bits each), the flags (1 a record, 2 present, 4 mirrored, the tile in bits 4 .. 7, the
+// blue of the tone a half in bits 16 .. 31), the place of the middle in the cell (two unorm16), the turn (cos, sin, floats), the
+// size and the squeeze, the alpha and the bend, the red and the green of the tone (halves)
+const int SN_TABLE_FLAKES = 512;
+const int SN_TABLE_LUMPS = 256;
+const uint SN_RECORD_UINTS = 8u;
+const uint SN_RECORDS = uint(SN_TABLE_FLAKES * SN_TABLE_FLAKES + SN_GRIDS * SN_TABLE_LUMPS * SN_TABLE_LUMPS);
+
+int snTableSide(int list)
+{
+    return (list == 0) ? SN_TABLE_FLAKES : SN_TABLE_LUMPS;
+}
+
+uint snTableFirst(int list)
+{
+    return (list == 0) ? 0u : uint(SN_TABLE_FLAKES * SN_TABLE_FLAKES + (list - 1) * SN_TABLE_LUMPS * SN_TABLE_LUMPS);
+}
+
+// where the record of a Cell of a List (0 the flakes, 1 .. SN_GRIDS the grids of the lumps) is in the storage
+uint snRecordAt(int list, ivec2 cell)
+{
+    int side = snTableSide(list);
+    ivec2 at = cell & ivec2(side - 1);
+    return water_layer_base() + 4u * uint(WATER_LAYER_TEXELS) + (snTableFirst(list) + uint(at.y * side + at.x)) * SN_RECORD_UINTS;
+}
+
+uint snCellBits(ivec2 cell)
+{
+    return (uint(cell.x) & 0xffffu) | (uint(cell.y) << 16u);
+}
+
+// the sprite of a Cell of a List as worked out in the step; false when the table doesn't hold it
+bool snRecord(int list, ivec2 cell, out sn_sprite s)
+{
+    uint at = snRecordAt(list, cell);
+    uint flags = water_cells[at + 1u];
+    s.present = false;
+    if (((flags & 1u) == 0u) || (water_cells[at] != snCellBits(cell)))
+        return false;
+    s.present = ((flags & 2u) != 0u);
+    s.flip = ((flags & 4u) != 0u) ? -1.0 : 1.0;
+    s.tile = int((flags >> 4u) & 15u);
+    s.centre = vec2(cell) + unpackUnorm2x16(water_cells[at + 2u]);
+    s.rot = uintBitsToFloat(uvec2(water_cells[at + 3u], water_cells[at + 4u]));
+    vec2 sizes = unpackHalf2x16(water_cells[at + 5u]);
+    s.size = sizes.x;
+    s.aniso = sizes.y;
+    vec2 ab = unpackHalf2x16(water_cells[at + 6u]);
+    s.alpha = ab.x;
+    s.bend = ab.y;
+    s.tone = vec3(unpackHalf2x16(water_cells[at + 7u]), unpackHalf2x16(flags).y);
+    return true;
+}
+
+// the record of the sprite S of a Cell (eight uint, as snRecord() reads them)
+void snRecordWords(ivec2 cell, sn_sprite s, out uvec4 first, out uvec4 second)
+{
+    uint flags = 1u | (s.present ? 2u : 0u) | ((s.flip < 0.0) ? 4u : 0u) | (uint(s.tile & 15) << 4u) | (packHalf2x16(vec2(0.0, s.tone.b)) & 0xffff0000u);
+    first = uvec4(snCellBits(cell), flags, packUnorm2x16(s.centre - vec2(cell)), floatBitsToUint(s.rot.x));
+    second = uvec4(floatBitsToUint(s.rot.y), packHalf2x16(vec2(s.size, s.aniso)), packHalf2x16(vec2(s.alpha, s.bend)), packHalf2x16(s.tone.rg));
 }
 
 // the snow of the glass laid together: the flakes over the lumps, as water_snowlayer.comp lists them for the texels of the layer
@@ -511,16 +638,25 @@ snow_layer_s snComposeRefs(vec2 uv, vec2 centreUV, vec2 span, float pixelUV, uve
         int list = int(ref >> 4u);
         int k = int(ref & 15u);
         ivec2 offset = ivec2(1 - k % 3, 1 - k / 3);
+        // the sprite as worked out in the step (snRecord), or drawn here where the table doesn't hold it
+        sn_sprite s;
         if ((list == 0) && (k < 9))
         {
-            snFlakeCell(uv * perF, ivec2(floor(centreUV * perF)) + offset, perF, pixelUV, 0.0, flakes);
+            ivec2 cell = ivec2(floor(centreUV * perF)) + offset;
+            if (snRecord(0, cell, s))
+                snLay(uv * perF, s, perF, pixelUV, flakes);
+            else
+                snFlakeCell(uv * perF, cell, perF, pixelUV, 0.0, flakes);
             continue;
         }
         if ((list > SN_GRIDS) || (k >= 9) || (layer.a >= SN_COVERED))
             continue;   // nothing laid, or the grids over this one cover the pixel
         lump_grid grid = snGrid(list - 1);
-        ivec2 here = ivec2(floor(centreUV * perL + grid.shift));
-        snLumpCell(uv * perL + grid.shift, here + offset, perL, grid, pixelUV, 0.0, layer);
+        ivec2 cell = ivec2(floor(centreUV * perL + grid.shift)) + offset;
+        if (snRecord(list, cell, s))
+            snLay(uv * perL + grid.shift, s, perL, pixelUV, layer);
+        else
+            snLumpCell(uv * perL + grid.shift, cell, perL, grid, pixelUV, 0.0, layer);
     }
     return snFinish(flakes, layer);
 }
