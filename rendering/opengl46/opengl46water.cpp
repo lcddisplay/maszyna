@@ -13,6 +13,7 @@ http://mozilla.org/MPL/2.0/.
 #include "model/Texture.h"
 #include "rendering/common/shadersource.h"
 #include "rendering/renderer.h"
+#include "utilities/Globals.h"
 #include "utilities/Logs.h"
 #include "utilities/utilities.h"
 
@@ -180,17 +181,28 @@ bool opengl46_windscreen_water::gpu_init()
 	::glClearNamedBufferData(*m_storage, GL_R32UI, GL_RED_INTEGER, GL_UNSIGNED_INT, nullptr);
 	m_block = std::make_unique<gl::ubo>(sizeof(gl::water_ubs), gl::WATER_UBO_BINDING);
 	// the picture of the snow, filtered between its texels and its levels as the glasses read it
+	auto const filtered = [](GLuint const Texture) {
+		::glTextureParameteri(Texture, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+		::glTextureParameteri(Texture, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		::glTextureParameteri(Texture, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		::glTextureParameteri(Texture, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		::glTextureParameteri(Texture, GL_TEXTURE_BASE_LEVEL, 0);
+		::glTextureParameteri(Texture, GL_TEXTURE_MAX_LEVEL, static_cast<GLint>(gl::WATER_BAKE_LEVELS) - 1);
+		// the glass seen aslant stays as sharp as the textures of the scene
+		::glTextureParameterf(Texture, GL_TEXTURE_MAX_ANISOTROPY, std::max(Global.AnisotropicFiltering, 1.f));
+	};
 	if (m_snowbake == 0)
 	{
 		::glCreateTextures(GL_TEXTURE_2D_ARRAY, 1, &m_snowbake);
 		::glTextureStorage3D(m_snowbake, static_cast<GLsizei>(gl::WATER_BAKE_LEVELS), GL_RGBA8, static_cast<GLsizei>(gl::WATER_BAKE_WIDTH), static_cast<GLsizei>(gl::WATER_BAKE_HEIGHT),
 		                     static_cast<GLsizei>(gl::WATER_BAKE_LAYERS));
-		::glTextureParameteri(m_snowbake, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-		::glTextureParameteri(m_snowbake, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-		::glTextureParameteri(m_snowbake, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-		::glTextureParameteri(m_snowbake, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-		::glTextureParameteri(m_snowbake, GL_TEXTURE_BASE_LEVEL, 0);
-		::glTextureParameteri(m_snowbake, GL_TEXTURE_MAX_LEVEL, static_cast<GLint>(gl::WATER_BAKE_LEVELS) - 1);
+		filtered(m_snowbake);
+	}
+	if (m_snowrelief == 0)
+	{
+		::glCreateTextures(GL_TEXTURE_2D, 1, &m_snowrelief);
+		::glTextureStorage2D(m_snowrelief, static_cast<GLsizei>(gl::WATER_BAKE_LEVELS), GL_RGBA16F, static_cast<GLsizei>(gl::WATER_BAKE_WIDTH), static_cast<GLsizei>(gl::WATER_BAKE_HEIGHT));
+		filtered(m_snowrelief);
 	}
 	clear_snow_bake();
 	return true;
@@ -200,14 +212,19 @@ opengl46_windscreen_water::~opengl46_windscreen_water()
 {
 	if (m_snowbake != 0)
 		::glDeleteTextures(1, &m_snowbake);
+	if (m_snowrelief != 0)
+		::glDeleteTextures(1, &m_snowrelief);
 }
 
 void opengl46_windscreen_water::clear_snow_bake()
 {
-	if (m_snowbake == 0)
-		return;
 	for (GLint level = 0; level < static_cast<GLint>(gl::WATER_BAKE_LEVELS); ++level)
-		::glClearTexImage(m_snowbake, level, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+	{
+		if (m_snowbake != 0)
+			::glClearTexImage(m_snowbake, level, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+		if (m_snowrelief != 0)
+			::glClearTexImage(m_snowrelief, level, GL_RGBA, GL_FLOAT, nullptr);
+	}
 }
 
 void opengl46_windscreen_water::make_rain_cells_storage()
@@ -224,6 +241,7 @@ void opengl46_windscreen_water::bind()
 		m_storage->bind_base();
 	// the picture of the snow at its unit for the glasses of the snow
 	::glBindTextureUnit(static_cast<GLuint>(gl::WATER_SNOW_BAKE_TEX), m_snowbake);
+	::glBindTextureUnit(static_cast<GLuint>(gl::WATER_SNOW_RELIEF_TEX), m_snowrelief);
 	// the glasses of the rain always find the cells at their point (they read them only when worked out in the frame)
 	make_rain_cells_storage();
 	m_raincells->bind_base();
@@ -308,12 +326,15 @@ bool opengl46_windscreen_water::gpu_snow_layer(std::size_t const Slot, texture_h
 	m_programs[pass::snowlayer]->dispatch(groups(gl::WATER_LAYER_TEXELS));
 	::glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 	// the picture of the snow laid from the layer listed now (its levels as images, the glasses of the frame read it filtered)
-	if (m_programs[pass::snowbake] && (m_snowbake != 0))
+	if (m_programs[pass::snowbake] && (m_snowbake != 0) && (m_snowrelief != 0))
 	{
 		for (GLuint level = 0; level < gl::WATER_BAKE_LEVELS; ++level)
+		{
 			::glBindImageTexture(level, m_snowbake, static_cast<GLint>(level), GL_TRUE, 0, GL_WRITE_ONLY, GL_RGBA8);
+			::glBindImageTexture(gl::WATER_BAKE_LEVELS + level, m_snowrelief, static_cast<GLint>(level), GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+		}
 		m_programs[pass::snowbake]->dispatch(groups(static_cast<std::size_t>(gl::WATER_BAKE_WIDTH / 4) * (gl::WATER_BAKE_HEIGHT / 4)));
-		for (GLuint level = 0; level < gl::WATER_BAKE_LEVELS; ++level)
+		for (GLuint level = 0; level < 2 * gl::WATER_BAKE_LEVELS; ++level)
 			::glBindImageTexture(level, 0, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA8);
 		::glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
 	}

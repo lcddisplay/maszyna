@@ -69,6 +69,7 @@ layout(binding = 2) uniform sampler2D wipermask;
 layout(binding = 3) uniform sampler2D normalmap;
 // the picture of the snow of the glass with the layer (water_snowbake.comp)
 layout(binding = WATER_SNOW_BAKE_TEX) uniform sampler2DArray snow_bake;
+layout(binding = WATER_SNOW_RELIEF_TEX) uniform sampler2D snow_relief;
 
 #include "snow_sprites.glsl"
 
@@ -104,9 +105,9 @@ void main()
         // pixel, as it was before the layer, slower but the same
         snBig = (textureSize(raindropsatlas, 0).x >= 2048);
         float pixelUV = max(length(duv1), length(duv2));
-        // the glass with the layer reads its snow laid together from the picture of it (water_snowbake.comp), filtered between the
-        // texels and the levels as a pixel covers them (the gradients of the uv, taken above in uniform control flow); a second glass
-        // of the snow lays all the cells around the pixel, slower but the same
+        // the glass with the layer reads its snow laid together from the pictures of it (water_snowbake.comp), filtered between
+        // the texels and the levels as a pixel covers them, anisotropic (the gradients of the uv, taken above in uniform control
+        // flow); a second glass of the snow lays all the cells around the pixel, slower but the same
         snow_layer_s laid;
         vec4 rect;
         uvec2 layer;
@@ -119,8 +120,8 @@ void main()
             vec2 perUV = toBake / rect.zw;
             vec2 gx = duv1 * perUV;
             vec2 gy = duv2 * perUV;
-            laid = snBakeDecode(textureGrad(snow_bake, vec3(bakeUV, 0.0), gx, gy), textureGrad(snow_bake, vec3(bakeUV, 1.0), gx, gy),
-                                textureGrad(snow_bake, vec3(bakeUV, 2.0), gx, gy));
+            laid = snBakeDecode(textureGrad(snow_bake, vec3(bakeUV, 0.0), gx, gy), textureGrad(snow_relief, bakeUV, gx, gy),
+                                textureGrad(snow_bake, vec3(bakeUV, 1.0), gx, gy));
         }
         else
         {

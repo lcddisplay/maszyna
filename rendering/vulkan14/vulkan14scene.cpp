@@ -1138,7 +1138,9 @@ void vulkan14_renderer::write_pass_sets(vk14::instance_cull *Cull)
 	VkDescriptorBufferInfo const cabprobe{scene.cabprobe_bounce.handle(), 0, sizeof(gl::cab_probe_data)};
 	VkDescriptorImageInfo const headlightsinfo{scene.headlights_sampler, scene.headlights_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
 	// the picture of the snow of the glasses, kept in the general layout (written by its kernel between the passes)
-	VkDescriptorImageInfo const snowbakeinfo{ctx.sampling.clamp_linear, scene.water.snow_bake(), VK_IMAGE_LAYOUT_GENERAL};
+	// (anisotropic, as the textures of the scene: the glass is seen aslant)
+	VkDescriptorImageInfo const snowbakeinfo{ctx.sampling.clamp_aniso, scene.water.snow_bake(), VK_IMAGE_LAYOUT_GENERAL};
+	VkDescriptorImageInfo const snowreliefinfo{ctx.sampling.clamp_aniso, scene.water.snow_relief(), VK_IMAGE_LAYOUT_GENERAL};
 	std::vector<VkWriteDescriptorSet> writes;
 	std::vector<std::unique_ptr<VkDescriptorImageInfo>> images;
 	auto write = [&](VkDescriptorSet Set, std::uint32_t Binding, VkDescriptorBufferInfo const *Buffer, VkDescriptorImageInfo const *Image) {
@@ -1174,6 +1176,7 @@ void vulkan14_renderer::write_pass_sets(vk14::instance_cull *Cull)
 		write(handle, WATER_SSBO, &water, nullptr);
 		write(handle, RAIN_CELLS_SSBO, &raincells, nullptr);
 		write(handle, WATER_SNOW_BAKE_TEX, nullptr, &snowbakeinfo);
+		write(handle, WATER_SNOW_RELIEF_TEX, nullptr, &snowreliefinfo);
 		write(handle, HEADLIGHT_TEX, nullptr, &headlightsinfo);
 		write(handle, SHADOW_TEX, nullptr, image(ctx.sampling.shadow, views[SHADOW_TEX]));
 		write(handle, ENV_TEX, nullptr, image(ctx.sampling.clamp_linear, views[ENV_TEX]));

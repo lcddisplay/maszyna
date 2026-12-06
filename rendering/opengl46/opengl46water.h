@@ -73,6 +73,8 @@ class opengl46_windscreen_water : public gfx::windscreen_water
 	// the picture of the snow of the glass with the layer (water_snowbake.comp), read by the glasses of the snow from its unit
 	// (gl::WATER_SNOW_BAKE_TEX): an array of gl::WATER_BAKE_LAYERS layers, gl::WATER_BAKE_LEVELS levels
 	GLuint m_snowbake{0};
+	// and the picture of its relief beside it (gl::WATER_SNOW_RELIEF_TEX), rgba16f
+	GLuint m_snowrelief{0};
 	// the picture cleared, all of its levels (another glass, another cab)
 	void clear_snow_bake();
 	std::unique_ptr<gl::ubo> m_block;

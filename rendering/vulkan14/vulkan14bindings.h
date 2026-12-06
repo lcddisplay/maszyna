@@ -91,7 +91,8 @@ constexpr std::uint32_t CAB_PROBE_MASK_TEX = 33;
 constexpr std::uint32_t RAIN_CELLS_SSBO = 34;
 // the picture of the snow of the glass with the layer (gfx::windscreen_water, water_snowbake.comp), read by the glasses of the snow
 constexpr std::uint32_t WATER_SNOW_BAKE_TEX = 35;
-constexpr std::uint32_t PASS_BINDING_COUNT = 36;
+constexpr std::uint32_t WATER_SNOW_RELIEF_TEX = 36;
+constexpr std::uint32_t PASS_BINDING_COUNT = 37;
 // the offsets of the bindings above with dynamic offsets, in the order of the bindings
 constexpr std::uint32_t PASS_DYNAMIC_OFFSETS = 6;
 // the textures of a material take the bindings of their units (#pragma texture(name, unit, ...)), 0 .. MAX_TEXTURES - 1

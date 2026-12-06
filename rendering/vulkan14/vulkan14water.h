@@ -70,6 +70,11 @@ class windscreen_water : public gfx::windscreen_water
 	{
 		return m_snowbake ? m_snowbake->view() : VK_NULL_HANDLE;
 	}
+	// and the picture of its relief (WATER_SNOW_RELIEF_TEX), rgba16f
+	VkImageView snow_relief() const
+	{
+		return m_snowrelief ? m_snowrelief->view() : VK_NULL_HANDLE;
+	}
 
   protected:
 	bool gpu_init() override;
@@ -117,6 +122,9 @@ class windscreen_water : public gfx::windscreen_water
 	// the picture of the snow: gl::WATER_BAKE_LAYERS layers, gl::WATER_BAKE_LEVELS levels, a view of each level the kernel writes
 	std::shared_ptr<image> m_snowbake;
 	std::array<VkImageView, gl::WATER_BAKE_LEVELS> m_snowbakelevels{};
+	// and the picture of its relief beside it (rgba16f, the same size and levels), a view of each level
+	std::shared_ptr<image> m_snowrelief;
+	std::array<VkImageView, gl::WATER_BAKE_LEVELS> m_snowrelieflevels{};
 	bool m_snowbakefull{false}; // the picture as large as the kernel writes (else a small stand-in the pass sets hold)
 	// the picture cleared, all of its levels (the first frame, another glass)
 	void clear_snow_bake(command_stream *Commands);

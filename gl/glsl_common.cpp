@@ -61,6 +61,7 @@ void gl::glsl_common_setup()
     "#define WATER_SNOW_ATLAS_TEX " + std::to_string(WATER_SNOW_ATLAS_TEX) + "\n" +
     "#define WATER_SNOW_NORMAL_TEX " + std::to_string(WATER_SNOW_NORMAL_TEX) + "\n" +
     "#define WATER_SNOW_BAKE_TEX " + std::to_string(WATER_SNOW_BAKE_TEX) + "\n" +
+    "#define WATER_SNOW_RELIEF_TEX " + std::to_string(WATER_SNOW_RELIEF_TEX) + "\n" +
     "#define WATER_BAKE_WIDTH " + std::to_string(WATER_BAKE_WIDTH) + "\n" +
     "#define WATER_BAKE_HEIGHT " + std::to_string(WATER_BAKE_HEIGHT) + "\n" +
     "#define WATER_BAKE_BANDS " + std::to_string(WATER_BAKE_BANDS) + "\n" +

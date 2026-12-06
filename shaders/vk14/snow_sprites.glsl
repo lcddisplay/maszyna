@@ -560,10 +560,10 @@ bool snSpan(uint slot, vec2 uv, out vec2 span)
 }
 
 // the picture of the snow of the glass with the layer (water_snowbake.comp lays it, mat_snow_windscreen.frag reads it): the snow
-// laid together as the glass did at its pixels, kept in three layers of rgba8 (the colour divided by SN_BAKE_RGB and the cover; the
-// relief, 0.5 + its half, and the light let through; the bend of the picture behind, 0.5 + it divided by SN_BAKE_BEND, its weight
-// and the blur), over the rectangle of the uv of the layer, at twice its texels each way (~0.5 mm of the glass) as far as the
-// picture holds them
+// laid together as the glass did at its pixels, kept in two layers of rgba8 (the colour divided by SN_BAKE_RGB and the cover; the
+// bend of the picture behind, 0.5 + it divided by SN_BAKE_BEND, its weight and the blur) and a picture of rgba16f beside it (the
+// relief and the light let through, as they are: the glints of the light on the snow), over the rectangle of the uv of the
+// layer, at twice its texels each way (~0.5 mm of the glass) as far as the pictures hold them
 const float SN_BAKE_RGB = 1.25;   // the tone of the snow goes a little over 1
 const float SN_BAKE_BEND = 3.0;   // the bend of a pixel: up to ~1.4 each way
 
@@ -574,11 +574,11 @@ uvec2 snBakeSize(uvec2 layer)
     return uvec2(clamp(floor(vec2(layer) * s), vec2(4.0), vec2(WATER_BAKE_WIDTH, WATER_BAKE_HEIGHT)));
 }
 
-// the snow laid together kept in the three layers of the picture
+// the snow laid together kept in the two layers of the picture (C0, C2) and in the picture of the relief (C1)
 void snBakeEncode(snow_layer_s s, out vec4 c0, out vec4 c1, out vec4 c2)
 {
     c0 = vec4(s.rgb / SN_BAKE_RGB, s.a);
-    c1 = vec4(s.n * 0.5 + 0.5, s.tr);
+    c1 = vec4(s.n, s.tr);
     c2 = vec4(s.bend / SN_BAKE_BEND + 0.5, s.bendA, s.haze);
 }
 
@@ -588,7 +588,7 @@ snow_layer_s snBakeDecode(vec4 c0, vec4 c1, vec4 c2)
     snow_layer_s s;
     s.rgb = c0.rgb * SN_BAKE_RGB;
     s.a = c0.a;
-    s.n = c1.xyz * 2.0 - 1.0;
+    s.n = c1.xyz;
     s.tr = c1.w;
     s.bend = (c2.xy - 0.5) * SN_BAKE_BEND;
     s.bendA = c2.z;
