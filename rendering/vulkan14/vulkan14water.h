@@ -64,6 +64,12 @@ class windscreen_water : public gfx::windscreen_water
 	{
 		return m_raincellsvalid;
 	}
+	// the picture of the snow of the glass with the layer (water_snowbake.comp), which the pass sets hold for the glasses of the
+	// snow (WATER_SNOW_BAKE_TEX), always in the general layout
+	VkImageView snow_bake() const
+	{
+		return m_snowbake ? m_snowbake->view() : VK_NULL_HANDLE;
+	}
 
   protected:
 	bool gpu_init() override;
@@ -87,6 +93,7 @@ class windscreen_water : public gfx::windscreen_water
 		bake,
 		snow,
 		snowlayer,
+		snowbake,
 		count
 	};
 	// the block of the step in the ring of the frame; empty when the ring is full
@@ -107,6 +114,12 @@ class windscreen_water : public gfx::windscreen_water
 	std::array<compute_kernel, pass::count> m_kernels;
 	std::shared_ptr<buffer> m_storage;
 	std::shared_ptr<buffer> m_raincells;
+	// the picture of the snow: gl::WATER_BAKE_LAYERS layers, gl::WATER_BAKE_LEVELS levels, a view of each level the kernel writes
+	std::shared_ptr<image> m_snowbake;
+	std::array<VkImageView, gl::WATER_BAKE_LEVELS> m_snowbakelevels{};
+	bool m_snowbakefull{false}; // the picture as large as the kernel writes (else a small stand-in the pass sets hold)
+	// the picture cleared, all of its levels (the first frame, another glass)
+	void clear_snow_bake(command_stream *Commands);
 	compute_kernel m_raincellkernel;
 	bool m_raincelltried{false};
 	bool m_raincellsfull{false}; // the cells of the rain have their storage (else a stand-in: the glasses with rain stay dry)

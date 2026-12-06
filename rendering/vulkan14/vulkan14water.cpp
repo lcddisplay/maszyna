@@ -66,6 +66,45 @@ bool windscreen_water::init(VkDevice const Device, pipeline_library &Pipelines, 
 			return false;
 		}
 	}
+	// the picture of the snow: the pass sets hold it from the start, so a small stand-in where there's no room for it (the kernel
+	// isn't run then, the glasses of the snow read the stand-in and stay clear)
+	for (auto const full : {true, false})
+	{
+		image_desc desc;
+		desc.view_type = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+		desc.format = VK_FORMAT_R8G8B8A8_UNORM;
+		desc.extent = {full ? gl::WATER_BAKE_WIDTH : 4u, full ? gl::WATER_BAKE_HEIGHT : 4u, 1u};
+		desc.mips = gl::WATER_BAKE_LEVELS;
+		desc.layers = gl::WATER_BAKE_LAYERS;
+		desc.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+		m_snowbake = std::make_shared<image>();
+		if (m_snowbake->create(Memory, desc, "windscreen snow picture"))
+		{
+			m_snowbakefull = full;
+			break;
+		}
+		m_snowbake.reset();
+		if (full)
+			ErrorLog("windscreen water: no picture of the snow, the glasses of the snow stay clear");
+	}
+	if (false == bool(m_snowbake))
+	{
+		return false;
+	}
+	for (std::uint32_t level = 0; level < gl::WATER_BAKE_LEVELS; ++level)
+	{
+		VkImageViewCreateInfo info{};
+		info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+		info.image = m_snowbake->handle();
+		info.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+		info.format = VK_FORMAT_R8G8B8A8_UNORM;
+		info.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, level, 1, 0, gl::WATER_BAKE_LAYERS};
+		if (vkCreateImageView(Device, &info, nullptr, &m_snowbakelevels[level]) != VK_SUCCESS)
+		{
+			m_snowbakelevels[level] = VK_NULL_HANDLE;
+			m_snowbakefull = false;
+		}
+	}
 	m_storage = std::make_shared<buffer>();
 	m_full = m_storage->create(Memory, static_cast<VkDeviceSize>(gl::WATER_STORAGE_SIZE), storage_usage, memory_kind::device, "windscreen water");
 	if (false == m_full)
@@ -98,6 +137,16 @@ void windscreen_water::destroy()
 	m_raincellsvalid = false;
 	m_raincells.reset();
 	m_storage.reset();
+	for (auto &view : m_snowbakelevels)
+	{
+		if (view != VK_NULL_HANDLE)
+		{
+			vkDestroyImageView(m_device, view, nullptr);
+			view = VK_NULL_HANDLE;
+		}
+	}
+	m_snowbake.reset();
+	m_snowbakefull = false;
 	m_device = VK_NULL_HANDLE;
 	m_cleared = false;
 	m_snowkernels = true;
@@ -114,7 +163,7 @@ bool windscreen_water::gpu_init()
 	{
 		std::array<char const *, pass::count> const names{"water_trail.comp", "water_spawn.comp", "water_move.comp", "water_clear.comp", "water_grid.comp",
 		                                                  "water_merge.comp", "water_gather.comp", "water_settle.comp", "water_bake.comp", "water_snow.comp",
-		                                                  "water_snowlayer.comp"};
+		                                                  "water_snowlayer.comp", "water_snowbake.comp"};
 		for (std::size_t i = 0; i < names.size(); ++i)
 		{
 			try
@@ -154,11 +203,28 @@ void windscreen_water::begin(command_stream *const Commands)
 	               VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT);
 	if (false == m_cleared)
 	{
-		// nothing in the storage yet
+		// nothing in the storage yet, nor in the picture of the snow (in the general layout from now on)
 		m_cleared = true;
 		Commands->fill_buffer(m_storage->handle(), 0, VK_WHOLE_SIZE, 0);
+		clear_snow_bake(Commands);
 		compute_barrier(Commands);
 	}
+}
+
+void windscreen_water::clear_snow_bake(command_stream *const Commands)
+{
+	if (false == bool(m_snowbake))
+	{
+		return;
+	}
+	transition(Commands, *m_snowbake, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+	VkClearColorValue const zero{};
+	VkImageSubresourceRange const all{VK_IMAGE_ASPECT_COLOR_BIT, 0, gl::WATER_BAKE_LEVELS, 0, gl::WATER_BAKE_LAYERS};
+	Commands->clear_color_image(m_snowbake->handle(), VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &all);
+	// read by the glasses, written by the kernel after the clear
+	memory_barrier(Commands, VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+	               VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+	m_snowbake->state = {VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT};
 }
 
 void windscreen_water::gpu_setup(std::size_t const Slot, std::vector<glm::vec4> const &Axes)
@@ -169,6 +235,8 @@ void windscreen_water::gpu_setup(std::size_t const Slot, std::vector<glm::vec4> 
 		return;
 	}
 	begin(commands);
+	// nothing of the snow of the glass before in its picture
+	clear_snow_bake(commands);
 	// the drops, the grid, the paths, the header and the counts of the slot cleared with the commands of the frame
 	auto const parts{gl::water_slot_parts(Slot)};
 	for (std::size_t part = 0; part < parts.size(); ++part)
@@ -325,6 +393,17 @@ bool windscreen_water::gpu_snow_layer(std::size_t const Slot, texture_handle con
 	                                image_descriptor(atlassampler, atlasview, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), image_descriptor(normalsampler, normalview, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)},
 	                               groups(gl::WATER_LAYER_TEXELS));
 	compute_barrier(commands);
+	// the picture of the snow laid from the layer listed now (its levels as storage images), read by the glasses of the frame
+	if (m_snowbakefull && bool(m_kernels[pass::snowbake]))
+	{
+		m_kernels[pass::snowbake].run(commands,
+		                              {buffer_descriptor(m_storage->handle(), 0, VK_WHOLE_SIZE), buffer_descriptor(slice.buffer, slice.offset, sizeof(gl::water_ubs)),
+		                               image_descriptor(atlassampler, atlasview, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), image_descriptor(normalsampler, normalview, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL),
+		                               storage_image(m_snowbakelevels[0]), storage_image(m_snowbakelevels[1]), storage_image(m_snowbakelevels[2])},
+		                              groups(static_cast<std::size_t>(gl::WATER_BAKE_WIDTH / 4) * (gl::WATER_BAKE_HEIGHT / 4)));
+		memory_barrier(commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+		               VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+	}
 	return true;
 }
 

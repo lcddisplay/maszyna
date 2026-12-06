@@ -24,7 +24,7 @@ class opengl46_windscreen_water : public gfx::windscreen_water
 {
   public:
 	opengl46_windscreen_water() = default;
-	~opengl46_windscreen_water() override = default;
+	~opengl46_windscreen_water() override;
 
 	// the storage bound to its point for the glasses drawn next (the bindings are kept by every context of its own). the cells
 	// of the rain are always there and bound, made at the first call
@@ -65,10 +65,16 @@ class opengl46_windscreen_water : public gfx::windscreen_water
 		bake,
 		snow,
 		snowlayer,
+		snowbake,
 		count
 	};
 	std::array<std::unique_ptr<gl::program>, pass::count> m_programs;
 	std::unique_ptr<gl::ssbo> m_storage;
+	// the picture of the snow of the glass with the layer (water_snowbake.comp), read by the glasses of the snow from its unit
+	// (gl::WATER_SNOW_BAKE_TEX): an array of gl::WATER_BAKE_LAYERS layers, gl::WATER_BAKE_LEVELS levels
+	GLuint m_snowbake{0};
+	// the picture cleared, all of its levels (another glass, another cab)
+	void clear_snow_bake();
 	std::unique_ptr<gl::ubo> m_block;
 	std::unique_ptr<gl::program> m_raincellprogram;
 	std::unique_ptr<gl::ssbo> m_raincells;

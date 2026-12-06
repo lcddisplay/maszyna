@@ -41,57 +41,6 @@ bool snow_layer_swept(uint mapTexel)
 	return false;
 }
 
-// the sprite of the R-th cell of the tables of the sprites (snow_sprites.glsl, snRecord) worked out for the step and written to
-// its record: the flakes and the lumps of every cell of the glass drawn and made by the snow under them once a step, not by every
-// pixel of the glass in every frame. Rect: the rectangle of the uv of the layer; Span: metres of the glass in a unit of its uv, as
-// the glass has them on the whole (the cell a record holds of all those wrapping around to it: the one over the glass)
-void snow_layer_record(uint r, uint slot, vec4 rect, vec2 span)
-{
-	int list = 0;
-	uint i = r;
-	uint flakes = uint(SN_TABLE_FLAKES * SN_TABLE_FLAKES);
-	if (r >= flakes)
-	{
-		list = 1 + int((r - flakes) / uint(SN_TABLE_LUMPS * SN_TABLE_LUMPS));
-		i = (r - flakes) % uint(SN_TABLE_LUMPS * SN_TABLE_LUMPS);
-	}
-	int side = snTableSide(list);
-	ivec2 at = ivec2(int(i % uint(side)), int(i / uint(side)));
-	float cellSize = (list == 0) ? snow_flake_cell : snow_lump_cell;
-	lump_grid grid = snGrid(max(list - 1, 0));
-	vec2 shift = (list == 0) ? vec2(0.0) : grid.shift;
-	vec2 per = span / cellSize;
-	ivec2 lo = ivec2(floor(rect.xy * per + shift)) - 4;
-	ivec2 cell = lo + ((at - lo) & ivec2(side - 1));
-	float first;
-	float random;
-	sn_sprite s = (list == 0) ? snFlakeDraws(cell, first, random) : snLumpDraws(cell, grid, first, random);
-	// the snow under its middle, where the glass of the size in the uv it has there puts it (as a pixel of the glass finds it: a
-	// pixel takes the record only when it would read the same texel of the map)
-	vec2 uv = (s.centre - shift) / per;
-	for (int again = 0; again < 3; ++again)
-	{
-		vec2 there;
-		if (false == snSpan(slot, uv, there))
-			break;
-		uv = (s.centre - shift) / (there / cellSize);
-	}
-	vec4 q = snSnowAt(uv);
-	s = (list == 0) ? snFlakeSnow(s, first, random, q) : snLumpSnow(s, cell, grid, first, random, q);
-	uvec4 one;
-	uvec4 two;
-	snRecordWords(cell, s, snMapTexel(uv), one, two);
-	uint record = snRecordAt(list, cell);
-	water_cells[record] = one.x;
-	water_cells[record + 1u] = one.y;
-	water_cells[record + 2u] = one.z;
-	water_cells[record + 3u] = one.w;
-	water_cells[record + 4u] = two.x;
-	water_cells[record + 5u] = two.y;
-	water_cells[record + 6u] = two.z;
-	water_cells[record + 7u] = two.w;
-}
-
 void main()
 {
 	uint slot = water_counts.z;
@@ -105,19 +54,7 @@ void main()
 	vec4 rect;
 	uvec2 size;
 	water_layer_rect(slot, rect, size);
-	if ((size.x == 0u) || (size.y == 0u) || any(lessThanEqual(rect.zw, vec2(0.0))))
-		return;
-	snSlot = int(slot);
-	snMap = map;
-	// the sprites of the glass worked out for the step, a cell a thread (all of them in every step: the snow under them changes)
-	if (texel < SN_RECORDS)
-	{
-		uint info = water_snow_base(0u, 2u) + slot * 8u;
-		vec2 span = uintBitsToFloat(uvec2(water_cells[info + 6u], water_cells[info + 7u]));
-		if (all(greaterThan(span, vec2(0.0))))
-			snow_layer_record(texel, slot, rect, span);
-	}
-	if (texel >= size.x * size.y)
+	if ((size.x == 0u) || (texel >= size.x * size.y))
 		return;
 	ivec2 at = ivec2(int(texel % size.x), int(texel / size.x));
 	vec2 uv = rect.xy + (vec2(at) + 0.5) / vec2(size) * rect.zw;

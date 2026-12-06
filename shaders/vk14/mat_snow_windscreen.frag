@@ -72,6 +72,8 @@ layout(set = MATERIAL_SET, binding = MATERIAL_TEXTURE_FIRST + 0) uniform sampler
 layout(set = MATERIAL_SET, binding = MATERIAL_TEXTURE_FIRST + 1) uniform sampler2D raindropsatlas;
 layout(set = MATERIAL_SET, binding = MATERIAL_TEXTURE_FIRST + 2) uniform sampler2D wipermask;
 layout(set = MATERIAL_SET, binding = MATERIAL_TEXTURE_FIRST + 3) uniform sampler2D normalmap;
+// the picture of the snow of the glass with the layer (water_snowbake.comp)
+layout(set = PASS_SET, binding = WATER_SNOW_BAKE_TEX) uniform sampler2DArray snow_bake;
 
 #include "snow_sprites.glsl"
 
@@ -107,17 +109,27 @@ void main()
         // pixel, as it was before the layer, slower but the same
         snBig = (textureSize(raindropsatlas, 0).x >= 2048);
         float pixelUV = max(length(duv1), length(duv2));
+        // the glass with the layer reads its snow laid together from the picture of it (water_snowbake.comp), filtered between the
+        // texels and the levels as a pixel covers them (the gradients of the uv, taken above in uniform control flow); a second glass
+        // of the snow lays all the cells around the pixel, slower but the same
         snow_layer_s laid;
-        uvec4 refs;
-        vec2 centreUV;
-        vec2 span;
-        if (water_layer_refs(uint(snSlot), f_coord, refs, centreUV))
+        vec4 rect;
+        uvec2 layer;
+        water_layer_rect(uint(snSlot), rect, layer);
+        vec2 inLayer = (f_coord - rect.xy) / max(rect.zw, vec2(1e-6));
+        if ((layer.x > 0u) && (layer.y > 0u) && all(greaterThan(rect.zw, vec2(0.0))) && all(greaterThanEqual(inLayer, vec2(0.0))) && all(lessThan(inLayer, vec2(1.0))))
         {
-            snSpan(uint(snSlot), centreUV, span);
-            laid = snComposeRefs(f_coord, centreUV, span, pixelUV, refs);
+            vec2 toBake = vec2(snBakeSize(layer)) / vec2(WATER_BAKE_WIDTH, WATER_BAKE_HEIGHT);
+            vec2 bakeUV = inLayer * toBake;
+            vec2 perUV = toBake / rect.zw;
+            vec2 gx = duv1 * perUV;
+            vec2 gy = duv2 * perUV;
+            laid = snBakeDecode(textureGrad(snow_bake, vec3(bakeUV, 0.0), gx, gy), textureGrad(snow_bake, vec3(bakeUV, 1.0), gx, gy),
+                                textureGrad(snow_bake, vec3(bakeUV, 2.0), gx, gy));
         }
         else
         {
+            vec2 span;
             snSpan(uint(snSlot), f_coord, span);
             laid = snCompose(f_coord, span, pixelUV);
         }

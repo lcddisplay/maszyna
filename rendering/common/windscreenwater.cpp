@@ -593,10 +593,7 @@ std::array<std::uint32_t, 8> windscreen_water::layer_info(std::size_t const Slot
 	auto const texels{static_cast<double>(gl::WATER_LAYER_TEXELS)};
 	auto const across{static_cast<std::uint32_t>(std::clamp(std::round(std::sqrt(texels * wide / high)), 16.0, texels / 16.0))};
 	auto const down{static_cast<std::uint32_t>(gl::WATER_LAYER_TEXELS / across)};
-	// the last two: the metres of the glass in a unit of its uv on the whole, where the tables of the sprites of the snow are laid
-	// (water_snowlayer.comp)
-	info = {std::bit_cast<std::uint32_t>(corner.x), std::bit_cast<std::uint32_t>(corner.y), std::bit_cast<std::uint32_t>(extent.x), std::bit_cast<std::uint32_t>(extent.y), across, down,
-	        std::bit_cast<std::uint32_t>(static_cast<float>(span.x)), std::bit_cast<std::uint32_t>(static_cast<float>(span.y))};
+	info = {std::bit_cast<std::uint32_t>(corner.x), std::bit_cast<std::uint32_t>(corner.y), std::bit_cast<std::uint32_t>(extent.x), std::bit_cast<std::uint32_t>(extent.y), across, down, 0u, 0u};
 	return info;
 }
 
