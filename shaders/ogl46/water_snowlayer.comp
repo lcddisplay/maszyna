@@ -66,16 +66,21 @@ void snow_layer_record(uint r, uint slot, vec4 rect, vec2 span)
 	float first;
 	float random;
 	sn_sprite s = (list == 0) ? snFlakeDraws(cell, first, random) : snLumpDraws(cell, grid, first, random);
-	// the snow under its middle, with the size of the glass in the uv there (as a pixel of the glass reads it)
+	// the snow under its middle, where the glass of the size in the uv it has there puts it (as a pixel of the glass finds it: a
+	// pixel takes the record only when it would read the same texel of the map)
 	vec2 uv = (s.centre - shift) / per;
-	vec2 there;
-	if (snSpan(slot, uv, there))
+	for (int again = 0; again < 3; ++again)
+	{
+		vec2 there;
+		if (false == snSpan(slot, uv, there))
+			break;
 		uv = (s.centre - shift) / (there / cellSize);
+	}
 	vec4 q = snSnowAt(uv);
 	s = (list == 0) ? snFlakeSnow(s, first, random, q) : snLumpSnow(s, cell, grid, first, random, q);
 	uvec4 one;
 	uvec4 two;
-	snRecordWords(cell, s, one, two);
+	snRecordWords(cell, s, snMapTexel(uv), one, two);
 	uint record = snRecordAt(list, cell);
 	water_cells[record] = one.x;
 	water_cells[record + 1u] = one.y;

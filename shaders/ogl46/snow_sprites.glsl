@@ -377,9 +377,12 @@ bool snLumpCell(vec2 p, ivec2 cell, vec2 perUV, lump_grid grid, float pixelUV, f
 // of the flakes and of each grid of the lumps of the glass with the layer, in tables of SN_TABLE_FLAKES / SN_TABLE_LUMPS cells
 // square (5 m of the glass) the cells wrap around in. a pixel of the glass reads the sprites its texel lists from there instead of
 // drawing them and reading the map for each of them anew; a cell the table doesn't hold (its record is of another cell) is drawn
-// as before. a record: the cell (x, y, 16 bits each), the flags (1 a record, 2 present, 4 mirrored, the tile in bits 4 .. 7, the
-// blue of the tone a half in bits 16 .. 31), the place of the middle in the cell (two unorm16), the turn (cos, sin, floats), the
-// size and the squeeze, the alpha and the bend, the red and the green of the tone (halves)
+// as before. the cells are counted in the metres of the glass at each place of it, so where the glass is stretched in its uv the
+// same cell can lie at two places: a record keeps the texel of the map of the snow it was made by, and a pixel takes it only when
+// it would read the snow of the sprite from that texel itself (else it draws the sprite as before). a record: the cell (x, y, 16
+// bits each), the flags (1 a record, 2 present, 4 mirrored, the tile in bits 4 .. 7) and the texel of the map in bits 16 .. 31,
+// the place of the middle in the cell (two unorm16), the turn (cos, sin, floats), the size and the squeeze, the alpha and the
+// bend (halves), the tone (10 bits a colour, of 1.25)
 const int SN_TABLE_FLAKES = 512;
 const int SN_TABLE_LUMPS = 256;
 const uint SN_RECORD_UINTS = 8u;
@@ -408,12 +411,23 @@ uint snCellBits(ivec2 cell)
     return (uint(cell.x) & 0xffffu) | (uint(cell.y) << 16u);
 }
 
-// the sprite of a Cell of a List as worked out in the step; false when the table doesn't hold it
-bool snRecord(int list, ivec2 cell, out sn_sprite s)
+// the texel of the map of the snow at UV, as snSnowAt() reads it (0xffff outside the map)
+uint snMapTexel(vec2 uv)
+{
+    ivec2 t = ivec2(floor(uv * float(WATER_MAP)));
+    if (any(lessThan(t, ivec2(0))) || any(greaterThanEqual(t, ivec2(WATER_MAP))))
+        return 0xffffu;
+    return uint(t.y * WATER_MAP + t.x);
+}
+
+// the sprite of a Cell of a List as worked out in the step, and the texel of the map it was made by (MapTexel); false when the
+// table doesn't hold it
+bool snRecord(int list, ivec2 cell, out sn_sprite s, out uint mapTexel)
 {
     uint at = snRecordAt(list, cell);
     uint flags = water_cells[at + 1u];
     s.present = false;
+    mapTexel = flags >> 16u;
     if (((flags & 1u) == 0u) || (water_cells[at] != snCellBits(cell)))
         return false;
     s.present = ((flags & 2u) != 0u);
@@ -427,16 +441,18 @@ bool snRecord(int list, ivec2 cell, out sn_sprite s)
     vec2 ab = unpackHalf2x16(water_cells[at + 6u]);
     s.alpha = ab.x;
     s.bend = ab.y;
-    s.tone = vec3(unpackHalf2x16(water_cells[at + 7u]), unpackHalf2x16(flags).y);
+    uint tone = water_cells[at + 7u];
+    s.tone = vec3(uvec3(tone, tone >> 10u, tone >> 20u) & uvec3(1023u)) * (1.25 / 1023.0);
     return true;
 }
 
-// the record of the sprite S of a Cell (eight uint, as snRecord() reads them)
-void snRecordWords(ivec2 cell, sn_sprite s, out uvec4 first, out uvec4 second)
+// the record of the sprite S of a Cell made by the snow of the texel MapTexel of the map (eight uint, as snRecord() reads them)
+void snRecordWords(ivec2 cell, sn_sprite s, uint mapTexel, out uvec4 first, out uvec4 second)
 {
-    uint flags = 1u | (s.present ? 2u : 0u) | ((s.flip < 0.0) ? 4u : 0u) | (uint(s.tile & 15) << 4u) | (packHalf2x16(vec2(0.0, s.tone.b)) & 0xffff0000u);
+    uint flags = 1u | (s.present ? 2u : 0u) | ((s.flip < 0.0) ? 4u : 0u) | (uint(s.tile & 15) << 4u) | (mapTexel << 16u);
+    uvec3 tone = uvec3(round(clamp(s.tone / 1.25, 0.0, 1.0) * 1023.0));
     first = uvec4(snCellBits(cell), flags, packUnorm2x16(s.centre - vec2(cell)), floatBitsToUint(s.rot.x));
-    second = uvec4(floatBitsToUint(s.rot.y), packHalf2x16(vec2(s.size, s.aniso)), packHalf2x16(vec2(s.alpha, s.bend)), packHalf2x16(s.tone.rg));
+    second = uvec4(floatBitsToUint(s.rot.y), packHalf2x16(vec2(s.size, s.aniso)), packHalf2x16(vec2(s.alpha, s.bend)), tone.r | (tone.g << 10u) | (tone.b << 20u));
 }
 
 // the snow of the glass laid together: the flakes over the lumps, as water_snowlayer.comp lists them for the texels of the layer
@@ -640,10 +656,12 @@ snow_layer_s snComposeRefs(vec2 uv, vec2 centreUV, vec2 span, float pixelUV, uve
         ivec2 offset = ivec2(1 - k % 3, 1 - k / 3);
         // the sprite as worked out in the step (snRecord), or drawn here where the table doesn't hold it
         sn_sprite s;
+        uint made;
         if ((list == 0) && (k < 9))
         {
             ivec2 cell = ivec2(floor(centreUV * perF)) + offset;
-            if (snRecord(0, cell, s))
+            // taken when made by the snow the pixel would read for it (snFlakeCell)
+            if (snRecord(0, cell, s, made) && (made == snMapTexel(s.centre / perF)))
                 snLay(uv * perF, s, perF, pixelUV, flakes);
             else
                 snFlakeCell(uv * perF, cell, perF, pixelUV, 0.0, flakes);
@@ -653,7 +671,7 @@ snow_layer_s snComposeRefs(vec2 uv, vec2 centreUV, vec2 span, float pixelUV, uve
             continue;   // nothing laid, or the grids over this one cover the pixel
         lump_grid grid = snGrid(list - 1);
         ivec2 cell = ivec2(floor(centreUV * perL + grid.shift)) + offset;
-        if (snRecord(list, cell, s))
+        if (snRecord(list, cell, s, made) && (made == snMapTexel((s.centre - grid.shift) / perL)))   // as snLumpCell reads it
             snLay(uv * perL + grid.shift, s, perL, pixelUV, layer);
         else
             snLumpCell(uv * perL + grid.shift, cell, perL, grid, pixelUV, 0.0, layer);
