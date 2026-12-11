@@ -6,7 +6,7 @@ name: Local exe (Windows AVX2)
 on:
   push:
     branches:
-      - build/windscreen-weather-gl46-exe
+      - build/dziki-exe
 
   workflow_dispatch:
 
