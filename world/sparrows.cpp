@@ -47,13 +47,11 @@ constexpr double Turnevery1{2.4};
 constexpr double Turnangle0{45.0};
 constexpr double Turnangle1{120.0};
 constexpr double Turnrate{260.0};
-// the height it flies at over the ground, metres: across the track, up from the wires (over the rails), about the scenery
+// the height it flies at over the ground, metres: across the track, up from the wires (over the rails)
 constexpr double Altitude0{2.0};
 constexpr double Altitude1{5.5};
 constexpr double Wirealtitude0{7.0};
 constexpr double Wirealtitude1{11.0};
-constexpr double Roamaltitude0{25.0};
-constexpr double Roamaltitude1{45.0};
 // the take-off: up to the height steeply, the leader turning every Takeoffturn0-Takeoffturn1 seconds by up to Takeoffangle
 constexpr double Takeoffclimb{4.0};
 constexpr double Takeoffturn0{0.35};
@@ -99,16 +97,6 @@ constexpr double Wirespread{6.0};
 // a crossing flock starts this far from the axis of the track, metres, and crosses it about Crossmargin seconds ahead of the train
 constexpr double Crossaside{35.0};
 constexpr double Crossmargin{1.0};
-// flocks in the air about the scenery: 1-3 of them at a time, a new one every Roamevery0-Roamevery1 seconds while fewer, put
-// Roamput0-Roamput1 metres from the camera; it turns back when farther than Roamrange, goes past Roamgone or this old
-constexpr double Roamevery0{5.0};
-constexpr double Roamevery1{15.0};
-constexpr double Roamput0{250.0};
-constexpr double Roamput1{400.0};
-constexpr double Roamrange{400.0};
-constexpr double Roamgone{600.0};
-constexpr double Roamoldest{150.0};
-// where there's no plain path ahead, the next crossing is looked for this much farther, metres
 constexpr double Retrydistance{200.0};
 // a flock goes when the train is past it (came this close and is this much farther now), when it flew this far, or this old
 constexpr double Passedclose{200.0};
@@ -117,6 +105,8 @@ constexpr double Farthest{900.0};
 constexpr double Oldest{45.0};
 // the newest flushed flock keeps another one off this long, seconds
 constexpr double Flushpause{8.0};
+// the models of the birds, made once and kept (as many as two flocks have at most): taken for a flock and given back when it goes
+constexpr std::size_t Poolsize{50};
 // the steps of the flight, seconds
 constexpr double Stepmax{1.0 / 60.0};
 // the sun this far below the horizon is the night, degrees; a rain heavier than this (the overcast past 1) keeps them in
@@ -299,21 +289,44 @@ void simulation::SparrowFlocks::Clear()
 	{
 		for (auto const &member : group.birds)
 		{
-			animals::RemoveModel(member.model);
+			Give(member.model);
 		}
 	}
 	m_flocks.clear();
 	m_travelled = 0.0;
 }
 
+TAnimModel *simulation::SparrowFlocks::Take()
+{
+	if (m_pool.empty())
+	{
+		return nullptr;
+	}
+	auto *model{m_pool.back()};
+	m_pool.pop_back();
+	return model;
+}
+
+void simulation::SparrowFlocks::Give(TAnimModel *Model)
+{
+	if ((Model != nullptr) && (simulation::Region != nullptr))
+	{
+		// out of the scenery, kept for the next flock
+		simulation::Region->erase(Model);
+		m_pool.emplace_back(Model);
+	}
+}
+
 void simulation::SparrowFlocks::Update(double const Deltatime)
 {
 	if (m_region != simulation::Region)
 	{
-		// another scenery: the flocks went with the one they were put in
+		// another scenery: the flocks and the models went with the one they were put in, the models are made anew
 		m_flocks.clear();
+		m_pool.clear();
 		m_travelled = 0.0;
 		m_region = simulation::Region;
+		m_preloaded = false;
 	}
 	auto const *vehicle{simulation::Train != nullptr ? simulation::Train->Dynamic() : nullptr};
 	if ((false == Global.sparrows) || (vehicle == nullptr) || (simulation::Region == nullptr))
@@ -339,15 +352,6 @@ void simulation::SparrowFlocks::Update(double const Deltatime)
 		Flush(*vehicle);
 	}
 	m_horn = horn;
-	auto const camera{world_geometry::plan_point(glm::dvec3{Global.pCamera.Pos})};
-	if (weather && (now >= m_nextRoam))
-	{
-		m_nextRoam = now + LocalRandom(Roamevery0, Roamevery1);
-		if (std::ranges::count_if(m_flocks, [](Flock const &Group) { return Group.kind == FlockKind::roaming; }) < m_roaming)
-		{
-			Roam(camera, now);
-		}
-	}
 	m_travelled += std::abs(mover->V()) * Deltatime;
 	if ((Global.sparrows_crossinterval > 0.0) && (m_travelled >= Global.sparrows_crossinterval))
 	{
@@ -358,21 +362,12 @@ void simulation::SparrowFlocks::Update(double const Deltatime)
 		}
 	}
 	auto const train{world_geometry::plan_point(vehicle->GetPosition())};
-	for (auto &group : m_flocks)
-	{
-		if (group.kind == FlockKind::roaming)
-		{
-			// a roaming flock keeps about the camera
-			group.origin = camera;
-		}
-	}
-	std::erase_if(m_flocks, [this, &train, &camera, Deltatime, now](Flock &Group) { return Tend(Group, Group.kind == FlockKind::roaming ? camera : train, Deltatime, now); });
+	std::erase_if(m_flocks, [this, &train, Deltatime, now](Flock &Group) { return Tend(Group, train, Deltatime, now); });
 }
 
 void simulation::SparrowFlocks::Preload()
 {
 	m_preloaded = true;
-	m_roaming = static_cast<int>(LocalRandom(1.0, 3.99));
 	auto const name{std::string{Flight.model}};
 	// without the model there are no sparrows, quietly
 	m_found = (TModelsManager::GetModel(name + ".t3d", false, false) != nullptr);
@@ -395,7 +390,20 @@ void simulation::SparrowFlocks::Preload()
 			}
 		}
 	}
-	WriteLog("Sparrows: the model and the textures of a sparrow read");
+	// the models of the birds made now, out of the scenery till a flock takes them
+	auto const now{Timer::GetTime()};
+	glm::dvec3 const place{Global.pCamera.Pos};
+	while (m_pool.size() < Poolsize)
+	{
+		auto *model{animals::MakeModel(Flight, place, animals::VatTurn(glm::dvec3{1.0, 0.0, 0.0}, Flight, Bounding, 0.0, now), 0.f, true)};
+		if (model == nullptr)
+		{
+			break;
+		}
+		simulation::Region->erase(model);
+		m_pool.emplace_back(model);
+	}
+	WriteLog(std::format("Sparrows: the model and the textures of a sparrow read, {} birds made", m_pool.size()));
 }
 
 bool simulation::SparrowFlocks::Flush(TDynamicObject const &Vehicle)
@@ -433,26 +441,6 @@ bool simulation::SparrowFlocks::Flush(TDynamicObject const &Vehicle)
 	return true;
 }
 
-void simulation::SparrowFlocks::Roam(glm::dvec3 const &Camera, double const Now)
-{
-	auto const direction{turned(glm::dvec3{1.0, 0.0, 0.0}, LocalRandom(0.0, 360.0))};
-	auto const place{Camera + direction * LocalRandom(Roamput0, Roamput1)};
-	Flock group;
-	group.kind = FlockKind::roaming;
-	group.origin = Camera;
-	auto const here{animals::GroundAt(place, Camera.y + 200.0)};
-	group.ground = here.found ? here.height : Camera.y - 2.0;
-	group.born = Now;
-	group.altitude = LocalRandom(Roamaltitude0, Roamaltitude1);
-	group.leader = glm::dvec3{place.x, group.ground + group.altitude, place.z};
-	group.heading = turned(direction, LocalRandom(90.0, 270.0));
-	group.headingTarget = group.heading;
-	group.leaderVelocity = group.heading * Leaderspeed;
-	group.nextTurn = Now + LocalRandom(Turnevery0, Turnevery1);
-	Populate(group, flockSize(), false, Now);
-	m_flocks.emplace_back(std::move(group));
-}
-
 bool simulation::SparrowFlocks::Cross(TDynamicObject const &Vehicle)
 {
 	auto const speed{std::abs(Vehicle.physics->V())};
@@ -485,7 +473,7 @@ bool simulation::SparrowFlocks::Cross(TDynamicObject const &Vehicle)
 	return true;
 }
 
-void simulation::SparrowFlocks::Populate(Flock &Group, int const Count, bool const Takeoff, double const Now) const
+void simulation::SparrowFlocks::Populate(Flock &Group, int const Count, bool const Takeoff, double const Now)
 {
 	auto const count{Count};
 	Group.history.push_back({Now, Group.leader, Group.leaderVelocity});
@@ -514,31 +502,26 @@ void simulation::SparrowFlocks::Populate(Flock &Group, int const Count, bool con
 		}
 		member.frame = LocalRandom(0.0, Flight.frames);
 		member.time = Now;
-		member.model = animals::MakeModel(Flight, world_geometry::plan_world_point(member.position),
-		                                  animals::VatTurn(level(member.velocity), Flight, member.clip, member.frame, member.time), 0.f, true);
-		if (member.model != nullptr)
+		member.model = Take();
+		if (member.model == nullptr)
 		{
-			Group.birds.emplace_back(member);
+			// all the birds made are flying
+			return;
 		}
+		Group.birds.emplace_back(member);
 	}
 }
 
-bool simulation::SparrowFlocks::Tend(Flock &Group, glm::dvec3 const &Train, double const Deltatime, double const Now) const
+bool simulation::SparrowFlocks::Tend(Flock &Group, glm::dvec3 const &Train, double const Deltatime, double const Now)
 {
 	auto const distance{glm::length(Group.leader - Train)};
 	Group.closest = std::min(Group.closest, distance);
 	auto const age{Now - Group.born};
-	auto gone{(distance > Farthest) || (age > Oldest) || ((Group.closest < Passedclose) && (distance > Group.closest + Passedmargin) && (age > 5.0))};
-	if (Group.kind == FlockKind::roaming)
-	{
-		// about the camera, while it's near
-		gone = (distance > Roamgone) || (age > Roamoldest);
-	}
-	if (Group.birds.empty() || gone)
+	if (Group.birds.empty() || (distance > Farthest) || (age > Oldest) || ((Group.closest < Passedclose) && (distance > Group.closest + Passedmargin) && (age > 5.0)))
 	{
 		for (auto const &member : Group.birds)
 		{
-			animals::RemoveModel(member.model);
+			Give(member.model);
 		}
 		return true;
 	}
@@ -604,17 +587,9 @@ void simulation::SparrowFlocks::Turn(Flock &Group, double const Now)
 		// a sudden turn, now and then
 		target = turned(Group.heading, LocalRandom(Turnangle0, Turnangle1) * side);
 		Group.nextTurn = Now + LocalRandom(Turnevery0, Turnevery1);
-		Group.altitude = Group.kind == FlockKind::roaming ? LocalRandom(Roamaltitude0, Roamaltitude1) : LocalRandom(Altitude0, Altitude1);
+		Group.altitude = LocalRandom(Altitude0, Altitude1);
 	}
-	if (Group.kind == FlockKind::roaming)
-	{
-		// about the camera: back towards it when far
-		if (glm::length(Group.leader - Group.origin) > Roamrange)
-		{
-			target = turned(level(Group.origin - Group.leader), LocalRandom(-60.0, 60.0));
-		}
-	}
-	else if ((glm::dot(Group.leader - Group.origin, Group.across) < Keepaway) && (glm::dot(target, Group.across) < 0.0))
+	if ((glm::dot(Group.leader - Group.origin, Group.across) < Keepaway) && (glm::dot(target, Group.across) < 0.0))
 	{
 		// not back to the track: the turn mirrored
 		target -= Group.across * (2.0 * glm::dot(target, Group.across));
