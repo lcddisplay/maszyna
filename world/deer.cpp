@@ -288,8 +288,8 @@ bool grass_model_near(glm::dvec3 const &Point)
 			{
 				continue;
 			}
-			auto const near{[&Point](TAnimModel const *Instance) { return grass_model(Instance, Point); }};
-			if (std::ranges::any_of(cell.m_instancesopaque, near) || std::ranges::any_of(cell.m_instancetranslucent, near))
+			auto const standsNear{[&Point](TAnimModel const *Instance) { return grass_model(Instance, Point); }};
+			if (std::ranges::any_of(cell.m_instancesopaque, standsNear) || std::ranges::any_of(cell.m_instancetranslucent, standsNear))
 			{
 				return true;
 			}
