@@ -36,8 +36,8 @@ struct Place
 	glm::dvec3 forward{0.0, 0.0, 1.0};
 };
 
-// the place Distance from Track at Offset along it, going Direction (1 towards its end, -1 towards its start); false where the
-// paths end earlier, or reach a crossing of roads or a switch
+// the place Distance from Track at Offset along it, going Direction (1 towards its end, -1 towards its start), through the switches
+// the way they're set; false where the paths end earlier, or reach a crossing of roads
 bool PathAhead(TTrack *Track, double Offset, double Direction, double Distance, Place &Result);
 // the turn about the vertical (degrees) of an instance looking along Heading which plays clip Index of Animation, at frame Frame
 // at the time Time

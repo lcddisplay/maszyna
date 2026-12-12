@@ -21,13 +21,13 @@ namespace scene
 class basic_region;
 }
 
-// flocks of sparrows (Global.sparrows, off unless eu07.ini turns it on), in the daytime and not in a heavy rain:
+// flocks of sparrows (Global.sparrows, on unless eu07.ini turns it off), in the daytime and not in a heavy rain:
 // - the horn of the train of the player (Rp1) puts, with the chance Global.sparrows_flushchance, 15-30 sparrows on the contact
 //   wire of the catenary over the track ahead of the train (or the one beside) and flushes them at once: they go up off the wire
-//   steeply, this way and that, and fly away to a side;
+//   steeply, this way and that, and fly away to a side, out of sight;
 // - every Global.sparrows_crossinterval metres the train covers, with the chance Global.sparrows_crosschance, a flock flies across
-//   the track ahead of the train, from one side to the other;
-// a flock flies as sparrows do: after a leader which turns suddenly every second or two, each bird a little later than another
+//   the track ahead of the train, from one side to the other, and on away;
+// a flock flies as sparrows do: after a leader which weaves its way, each bird a little later than another
 // (the turn goes through the flock as a wave) and darting about on its own, keeping apart from the others, banking into the turns.
 // the wings are an animation baked into textures (the model animals/wrobel_lot, shader vat, vat_random -1): the bounding flight
 // (beats and the wings folded, the bird rising and falling in it) and the beats without a break, in a take-off and in a sharp

@@ -911,8 +911,8 @@ struct global_settings {
     float deer_reactiontime { 3.5f }; // a deer runs away from the train this many seconds of its speed away, seconds
     float deer_reactiondistance { 20.0f }; // and from a slow or a standing train come this close, metres
     // sparrows at the tracks (world/sparrows.cpp): flocks flushed off the wires of the catenary ahead by the horn, flying across the
-    // track ahead of the train and about the scenery, in the daytime and not in a heavy rain. off unless turned on
-    bool sparrows { false };
+    // track ahead of the train, in the daytime and not in a heavy rain
+    bool sparrows { true };
     float sparrows_flushchance { 0.35f }; // of a flock off the wires ahead at each sounding of the horn, 0-1
     float sparrows_crossinterval { 3000.0f }; // metres the train covers between the flocks across the track, 0 none
     float sparrows_crosschance { 0.3f }; // of a flock across the track at each interval, 0-1

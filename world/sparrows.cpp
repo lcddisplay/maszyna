@@ -40,12 +40,10 @@ namespace
 constexpr animals::Clip Flight{"animals/wrobel_lot", 60.0, 33.0, 2};
 constexpr int Bounding{0};
 constexpr int Beating{1};
-// the leader of a flock: its speed, a sudden turn every so many seconds by so many degrees, how fast it turns
+// the leader of a flock: its speed, how soon it turns after it crossed the track, how fast it turns
 constexpr double Leaderspeed{6.5};
 constexpr double Turnevery0{1.2};
 constexpr double Turnevery1{2.4};
-constexpr double Turnangle0{45.0};
-constexpr double Turnangle1{120.0};
 constexpr double Turnrate{260.0};
 // the height it flies at over the ground, metres: across the track, up from the wires (over the rails)
 constexpr double Altitude0{2.0};
@@ -79,8 +77,13 @@ constexpr double Sharpturn{15.0};
 // banking: this many degrees for a m/s^2 of the turn, at most Maxroll
 constexpr double Rollrate{1.6};
 constexpr double Maxroll{50.0};
-// a flock keeps this far from the track to its own side, metres
+// a flock keeps this far from the track to its own side, metres; past Goneaside, away from it for good, it goes
 constexpr double Keepaway{12.0};
+constexpr double Goneaside{80.0};
+// away it flies within Awayangle degrees of the way from the track, turning every Awayturn0-Awayturn1 seconds
+constexpr double Awayangle{35.0};
+constexpr double Awayturn0{0.8};
+constexpr double Awayturn1{1.5};
 // the wires a flock sits on: this far ahead of the train (by its speed, Wiretime seconds of it), metres; the contact wire of the
 // catenary over the track or the one beside, this far from its axis and this high over its rails
 constexpr double Wiretime{2.5};
@@ -517,7 +520,8 @@ bool simulation::SparrowFlocks::Tend(Flock &Group, glm::dvec3 const &Train, doub
 	auto const distance{glm::length(Group.leader - Train)};
 	Group.closest = std::min(Group.closest, distance);
 	auto const age{Now - Group.born};
-	if (Group.birds.empty() || (distance > Farthest) || (age > Oldest) || ((Group.closest < Passedclose) && (distance > Group.closest + Passedmargin) && (age > 5.0)))
+	auto const away{glm::dot(Group.leader - Group.origin, Group.across) > Goneaside};
+	if (Group.birds.empty() || away || (distance > Farthest) || (age > Oldest) || ((Group.closest < Passedclose) && (distance > Group.closest + Passedmargin) && (age > 5.0)))
 	{
 		for (auto const &member : Group.birds)
 		{
@@ -568,33 +572,27 @@ void simulation::SparrowFlocks::Fly(Flock &Group, double const Step, double cons
 
 void simulation::SparrowFlocks::Turn(Flock &Group, double const Now)
 {
-	auto const side{LocalRandom(0.0, 1.0) < 0.5 ? -1.0 : 1.0};
 	if ((Group.kind == FlockKind::crossing) && (false == Group.crossed))
 	{
 		// straight across the track first
 		Group.nextTurn = Now + Turnevery0;
 		return;
 	}
-	glm::dvec3 target;
 	if ((Group.kind == FlockKind::flushed) && (Now - Group.born < Takeofftime))
 	{
-		// up off the wires this way and that
-		target = turned(Group.heading, LocalRandom(0.0, Takeoffangle) * side);
+		// up off the wires this way and that, not back to the track
+		auto target{turned(Group.heading, LocalRandom(-Takeoffangle, Takeoffangle))};
+		if ((glm::dot(Group.leader - Group.origin, Group.across) < Keepaway) && (glm::dot(target, Group.across) < 0.0))
+		{
+			target -= Group.across * (2.0 * glm::dot(target, Group.across));
+		}
+		Group.headingTarget = level(target);
 		Group.nextTurn = Now + LocalRandom(Takeoffturn0, Takeoffturn1);
+		return;
 	}
-	else
-	{
-		// a sudden turn, now and then
-		target = turned(Group.heading, LocalRandom(Turnangle0, Turnangle1) * side);
-		Group.nextTurn = Now + LocalRandom(Turnevery0, Turnevery1);
-		Group.altitude = LocalRandom(Altitude0, Altitude1);
-	}
-	if ((glm::dot(Group.leader - Group.origin, Group.across) < Keepaway) && (glm::dot(target, Group.across) < 0.0))
-	{
-		// not back to the track: the turn mirrored
-		target -= Group.across * (2.0 * glm::dot(target, Group.across));
-	}
-	Group.headingTarget = level(target);
+	// then away from the track for good, weaving a little, till out of sight
+	Group.headingTarget = turned(Group.across, LocalRandom(-Awayangle, Awayangle));
+	Group.nextTurn = Now + LocalRandom(Awayturn0, Awayturn1);
 }
 
 void simulation::SparrowFlocks::Steer(Flock &Group, Bird &Member, double const Step, double const Now) const
