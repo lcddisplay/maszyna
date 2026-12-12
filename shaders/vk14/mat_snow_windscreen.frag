@@ -72,6 +72,9 @@ layout(set = MATERIAL_SET, binding = MATERIAL_TEXTURE_FIRST + 0) uniform sampler
 layout(set = MATERIAL_SET, binding = MATERIAL_TEXTURE_FIRST + 1) uniform sampler2D raindropsatlas;
 layout(set = MATERIAL_SET, binding = MATERIAL_TEXTURE_FIRST + 2) uniform sampler2D wipermask;
 layout(set = MATERIAL_SET, binding = MATERIAL_TEXTURE_FIRST + 3) uniform sampler2D normalmap;
+// the picture of the snow of the glass with the layer (water_snowbake.comp)
+layout(set = PASS_SET, binding = WATER_SNOW_BAKE_TEX) uniform sampler2DArray snow_bake;
+layout(set = PASS_SET, binding = WATER_SNOW_RELIEF_TEX) uniform sampler2D snow_relief;
 
 #include "snow_sprites.glsl"
 
@@ -107,17 +110,27 @@ void main()
         // pixel, as it was before the layer, slower but the same
         snBig = (textureSize(raindropsatlas, 0).x >= 2048);
         float pixelUV = max(length(duv1), length(duv2));
+        // the glass with the layer reads its snow laid together from the pictures of it (water_snowbake.comp), filtered between
+        // the texels and the levels as a pixel covers them, anisotropic (the gradients of the uv, taken above in uniform control
+        // flow); a second glass of the snow lays all the cells around the pixel, slower but the same
         snow_layer_s laid;
-        uvec4 refs;
-        vec2 centreUV;
-        vec2 span;
-        if (water_layer_refs(uint(snSlot), f_coord, refs, centreUV))
+        vec4 rect;
+        uvec2 layer;
+        water_layer_rect(uint(snSlot), rect, layer);
+        vec2 inLayer = (f_coord - rect.xy) / max(rect.zw, vec2(1e-6));
+        if ((layer.x > 0u) && (layer.y > 0u) && all(greaterThan(rect.zw, vec2(0.0))) && all(greaterThanEqual(inLayer, vec2(0.0))) && all(lessThan(inLayer, vec2(1.0))))
         {
-            snSpan(uint(snSlot), centreUV, span);
-            laid = snComposeRefs(f_coord, centreUV, span, pixelUV, refs);
+            vec2 toBake = vec2(snBakeSize(layer)) / vec2(WATER_BAKE_WIDTH, WATER_BAKE_HEIGHT);
+            vec2 bakeUV = inLayer * toBake;
+            vec2 perUV = toBake / rect.zw;
+            vec2 gx = duv1 * perUV;
+            vec2 gy = duv2 * perUV;
+            laid = snBakeDecode(textureGrad(snow_bake, vec3(bakeUV, 0.0), gx, gy), textureGrad(snow_relief, bakeUV, gx, gy),
+                                textureGrad(snow_bake, vec3(bakeUV, 1.0), gx, gy));
         }
         else
         {
+            vec2 span;
             snSpan(uint(snSlot), f_coord, span);
             laid = snCompose(f_coord, span, pixelUV);
         }
@@ -150,7 +163,9 @@ void main()
         fragnormal = normalize(Ngl * max(nDir.z, 0.05) + Tgl * nDir.x + Bgl * nDir.y);
 
     vec3  fragcolor    = ambient;
-    float reflectivity = param[1].z * glassShare;
+    // the glass under the snow reflects by the share of it which shows; under thick snow less than 1/64 of it, out of sight: none, so
+    // apply_lights() doesn't look the reflection up for nothing
+    float reflectivity = (glassShare >= (1.0 / 64.0)) ? param[1].z * glassShare : 0.0;
     float specularity  = (tex_color.r + tex_color.g + tex_color.b) * 0.5 * glassShare + snow_gloss * snowA;
     legacy_gloss();
 
@@ -164,7 +179,7 @@ void main()
         vec3  I = normalize(f_pos.xyz);
         float shadowSun = 0.0;
         if (shadow_tone < 1.0)
-            shadowSun = (1.0 - shadow_tone) * clamp(calc_shadow(), 0.0, 1.0);
+            shadowSun = (1.0 - shadow_tone) * ((sun_shadow_found >= 0.0) ? sun_shadow_found : clamp(calc_shadow(), 0.0, 1.0));   // apply_lights() traced it already
         float towards = max(dot(I, normalize(-lights[0].dir)), 0.0);
         float glow    = pow(towards, 3.0) * (1.0 - shadowSun);
         fragcolor += lights[0].color * lights[0].intensity * glow * snow_translucency * (snowTr / max(snowA, 1e-3)) * albedo * snowA;

@@ -60,6 +60,11 @@ void gl::glsl_common_setup()
     "#define WATER_LAYER_BANDS " + std::to_string(WATER_LAYER_BANDS) + "\n" +
     "#define WATER_SNOW_ATLAS_TEX " + std::to_string(WATER_SNOW_ATLAS_TEX) + "\n" +
     "#define WATER_SNOW_NORMAL_TEX " + std::to_string(WATER_SNOW_NORMAL_TEX) + "\n" +
+    "#define WATER_SNOW_BAKE_TEX " + std::to_string(WATER_SNOW_BAKE_TEX) + "\n" +
+    "#define WATER_SNOW_RELIEF_TEX " + std::to_string(WATER_SNOW_RELIEF_TEX) + "\n" +
+    "#define WATER_BAKE_WIDTH " + std::to_string(WATER_BAKE_WIDTH) + "\n" +
+    "#define WATER_BAKE_HEIGHT " + std::to_string(WATER_BAKE_HEIGHT) + "\n" +
+    "#define WATER_BAKE_BANDS " + std::to_string(WATER_BAKE_BANDS) + "\n" +
     "#define INSTANCE_COUNTER_HEADER " + std::to_string(INSTANCE_COUNTER_HEADER) + "\n" +
     "#define INSTANCE_JOB_SLEEPERS " + std::to_string(INSTANCE_JOB_SLEEPERS) + "U\n" +
     "#define LIGHT_SSBO_BINDING " + std::to_string(LIGHT_SSBO_BINDING) + "\n" +

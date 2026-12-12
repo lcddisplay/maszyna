@@ -1,0 +1,140 @@
+#version 460 core
+#define STAGE_COMPUTE 1
+// the snow on the windscreens (water_snowlayer.comp, snow_sprites.glsl, mat_snow_windscreen.frag): the picture of the snow of the
+// glass with the layer laid together once (snBakeEncode), which the glass reads at its pixels instead of laying the sprites its
+// texel of the layer lists at every pixel in every frame: a thread a block of 4 x 4 texels of the picture, which it lays from the
+// layer as the glass laid them, and the two levels below from those (the glass reads them filtered). the glass is
+// water_counts.z, after water_snowlayer.comp listed its sprites in the step
+
+// none of the pass set: everything the kernel reads is pushed with its dispatch (set COMPUTE_SET, water_sim.glsl)
+#define LAYOUT_UI 1
+#include "common.glsl"
+#include "water_sim.glsl"
+#include "random.glsl"
+
+// the atlas of the snow of the glass and its normal map (raindropsatlas, normalmap of its material)
+layout(set = COMPUTE_SET, binding = 2) uniform sampler2D raindropsatlas;
+layout(set = COMPUTE_SET, binding = 3) uniform sampler2D normalmap;
+// the picture and its two levels below (WATER_SNOW_BAKE_TEX of the pass set)
+layout(set = COMPUTE_SET, binding = 4, rgba8) uniform writeonly image2DArray snow_bake0;
+layout(set = COMPUTE_SET, binding = 5, rgba8) uniform writeonly image2DArray snow_bake1;
+layout(set = COMPUTE_SET, binding = 6, rgba8) uniform writeonly image2DArray snow_bake2;
+// the picture of the relief and its two levels below (WATER_SNOW_RELIEF_TEX of the pass set)
+layout(set = COMPUTE_SET, binding = 7, rgba16f) uniform writeonly image2D snow_relief0;
+layout(set = COMPUTE_SET, binding = 8, rgba16f) uniform writeonly image2D snow_relief1;
+layout(set = COMPUTE_SET, binding = 9, rgba16f) uniform writeonly image2D snow_relief2;
+
+#include "snow_sprites.glsl"
+
+layout(local_size_x = WATER_GROUP_SIZE) in;
+
+// as water_snowlayer.comp: the share of the sweep of a blade around where it went in the step whose snow is laid anew
+const float SNOW_BAKE_BLADE_MARGIN = 0.06;
+
+// whether a blade went over the texel of the map, or near it, in the step
+bool snow_bake_swept(uint mapTexel)
+{
+	for (int blade = 0; blade < 4; ++blade)
+	{
+		float now = water_blades_now[blade];
+		float before = water_blades_before[blade];
+		// read from the storage as water_snow.comp does (snow_sprites.glsl: the compiler of the NVIDIA driver 610.88)
+		float place = water_blades[mapTexel][blade];
+		if ((now < 0.0) || (now == before) || (place <= 0.001))
+			continue;
+		if ((place >= min(now, before) - SNOW_BAKE_BLADE_MARGIN) && (place <= max(now, before) + SNOW_BAKE_BLADE_MARGIN))
+			return true;
+	}
+	return false;
+}
+
+// the snow of a Texel of the picture laid together as the glass laid it at a pixel there (from the sprites its texel of the layer
+// lists), kept as the picture holds it; nothing outside the glass
+void snow_bake_texel(uint slot, vec4 rect, uvec2 size, ivec2 texel, float pixelUV, out vec4 c0, out vec4 c1, out vec4 c2)
+{
+	snow_layer_s laid = snow_layer_s(vec3(0.0), 0.0, vec3(0.0), 0.0, vec2(0.0), 0.0, 0.0);
+	vec2 uv = rect.xy + (vec2(texel) + 0.5) / vec2(size) * rect.zw;
+	uvec4 refs;
+	vec2 centreUV;
+	if ((texel.x < int(size.x)) && (texel.y < int(size.y)) && water_layer_refs(slot, uv, refs, centreUV))
+	{
+		vec2 span;
+		snSpan(slot, centreUV, span);
+		laid = snComposeRefs(uv, centreUV, span, pixelUV, refs);
+	}
+	snBakeEncode(laid, c0, c1, c2);
+}
+
+// a block of 4 x 4 texels of the picture a thread (the glass is water_counts.z): the texels, then the two levels below from them.
+// a band of every WATER_BAKE_BANDS-th row of the blocks in a step (water_counts.w the step: the snow builds up and melts slowly),
+// and at once wherever a blade went over the glass
+void main()
+{
+	uint slot = water_counts.z;
+	uint block = gl_GlobalInvocationID.x;
+	if ((slot >= uint(WATER_SLOTS)) || (water_snow_slots[slot] < 0.5))
+		return;
+	uint map;
+	if (false == water_snow_map(slot, map))
+		return;
+	vec4 rect;
+	uvec2 layer;
+	water_layer_rect(slot, rect, layer);
+	if ((layer.x == 0u) || (layer.y == 0u) || any(lessThanEqual(rect.zw, vec2(0.0))))
+		return;
+	uvec2 size = snBakeSize(layer);
+	uvec2 blocks = (size + 3u) / 4u;
+	if (block >= blocks.x * blocks.y)
+		return;
+	ivec2 at = ivec2(int(block % blocks.x), int(block / blocks.x));
+	vec2 middle = rect.xy + (vec2(at * 4) + 2.0) / vec2(size) * rect.zw;
+	ivec2 mapAt = clamp(ivec2(floor(middle * float(WATER_MAP))), ivec2(0), ivec2(WATER_MAP - 1));
+	uint mapTexel = slot * uint(WATER_MAP * WATER_MAP) + uint(mapAt.y * WATER_MAP + mapAt.x);
+	bool due = ((uint(at.y) % uint(WATER_BAKE_BANDS)) == (water_counts.w % uint(WATER_BAKE_BANDS))) || snow_bake_swept(mapTexel);
+	if (false == due)
+		return;
+	snSlot = int(slot);
+	snMap = map;
+	snBig = (textureSize(raindropsatlas, 0).x >= 2048);
+	// the texel of the picture in the uv: the level of the atlas the sprites are read at
+	float pixelUV = max(rect.z / float(size.x), rect.w / float(size.y));
+	vec4 all0 = vec4(0.0);
+	vec4 all1 = vec4(0.0);
+	vec4 all2 = vec4(0.0);
+	for (int qy = 0; qy < 2; ++qy)
+	{
+		for (int qx = 0; qx < 2; ++qx)
+		{
+			vec4 q0 = vec4(0.0);
+			vec4 q1 = vec4(0.0);
+			vec4 q2 = vec4(0.0);
+			for (int ty = 0; ty < 2; ++ty)
+			{
+				for (int tx = 0; tx < 2; ++tx)
+				{
+					ivec2 texel = at * 4 + ivec2(qx * 2 + tx, qy * 2 + ty);
+					vec4 c0;
+					vec4 c1;
+					vec4 c2;
+					snow_bake_texel(slot, rect, size, texel, pixelUV, c0, c1, c2);
+					imageStore(snow_bake0, ivec3(texel, 0), c0);
+					imageStore(snow_bake0, ivec3(texel, 1), c2);
+					imageStore(snow_relief0, texel, c1);
+					q0 += c0;
+					q1 += c1;
+					q2 += c2;
+				}
+			}
+			ivec2 half_texel = at * 2 + ivec2(qx, qy);
+			imageStore(snow_bake1, ivec3(half_texel, 0), q0 * 0.25);
+			imageStore(snow_bake1, ivec3(half_texel, 1), q2 * 0.25);
+			imageStore(snow_relief1, half_texel, q1 * 0.25);
+			all0 += q0;
+			all1 += q1;
+			all2 += q2;
+		}
+	}
+	imageStore(snow_bake2, ivec3(at, 0), all0 * 0.0625);
+	imageStore(snow_bake2, ivec3(at, 1), all2 * 0.0625);
+	imageStore(snow_relief2, at, all1 * 0.0625);
+}
