@@ -372,8 +372,9 @@ struct path_place
 };
 
 // the place Distance from Track at Offset along it, going the way of Direction (1 towards its end, -1 towards its start), through the
-// connected paths. false where the paths end earlier, or reach a crossing of roads or a switch
-bool path_ahead(TTrack *Track, double Offset, double Direction, double Distance, path_place &Place)
+// connected paths. false where the paths end earlier, or reach a crossing of roads or a switch (Switches: through the switches the
+// way they're set, for what's there only for a moment)
+bool path_ahead(TTrack *Track, double Offset, double Direction, double Distance, path_place &Place, bool const Switches = false)
 {
 	auto const *track{Track};
 	auto left{Distance};
@@ -386,7 +387,7 @@ bool path_ahead(TTrack *Track, double Offset, double Direction, double Distance,
 		{
 			left -= room;
 			track = track->Connected(Direction > 0.0 ? 1 : -1, Direction);
-			if ((track == nullptr) || (track->eType != tt_Normal))
+			if ((track == nullptr) || ((track->eType != tt_Normal) && ((false == Switches) || (track->eType != tt_Switch))))
 			{
 				// the end, a crossing of roads, or a switch: the way may go elsewhere by the time the train gets there
 				return false;
@@ -1489,7 +1490,7 @@ bool simulation::deer_herd::plan_veer(TTrack const &Track, boar &Animal, double 
 bool animals::PathAhead(TTrack *Track, double const Offset, double const Direction, double const Distance, Place &Result)
 {
 	path_place place;
-	if (false == path_ahead(Track, Offset, Direction, Distance, place))
+	if (false == path_ahead(Track, Offset, Direction, Distance, place, true))
 	{
 		return false;
 	}
