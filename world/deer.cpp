@@ -9,6 +9,7 @@ http://mozilla.org/MPL/2.0/.
 
 #include "stdafx.h"
 #include "world/deer.h"
+#include "world/animals.h"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -163,6 +164,24 @@ bool is_water(scene::shape_node const &Shape)
 	return scene::shape_blocks::WaterMaterial(material->GetName());
 }
 
+// a shape of grass or of bushes: grass, traw(a), laka, meadow, chwast, krzak, krzew or bush in the name of its material
+bool is_grass(scene::shape_node const &Shape)
+{
+	if (GfxRenderer == nullptr)
+	{
+		return false;
+	}
+	auto const *material{GfxRenderer->Material(Shape.data().material)};
+	if (material == nullptr)
+	{
+		return false;
+	}
+	auto name{material->GetName()};
+	std::ranges::transform(name, name.begin(), [](unsigned char const Character) { return static_cast<char>(std::tolower(Character)); });
+	constexpr std::array<std::string_view, 8> words{"grass", "traw", "laka", "meadow", "chwast", "krzak", "krzew", "bush"};
+	return std::ranges::any_of(words, [&name](std::string_view const Word) { return name.find(Word) != std::string::npos; });
+}
+
 // what's looked for under a point: its place, the highest ground found so far
 struct ground_probe
 {
@@ -171,16 +190,19 @@ struct ground_probe
 	bool found{false};
 	double height{0.0};
 	bool water{false}; // the highest surface found is water
+	bool grass{false}; // the highest surface found is grass (or bushes)
 	bool shape_water{false}; // of the shape looked through
+	bool shape_grass{false};
 
 	// a surface of the height (in the plan) under the point
-	void surface(double const Height, bool const Water)
+	void surface(double const Height, bool const Water, bool const Grass = false)
 	{
 		if ((Height <= ceiling) && ((false == found) || (Height > height)))
 		{
 			found = true;
 			height = Height;
 			water = Water;
+			grass = Grass;
 		}
 	}
 
@@ -191,6 +213,7 @@ struct ground_probe
 			found = true;
 			height = y;
 			water = shape_water;
+			grass = shape_grass;
 		}
 	}
 
@@ -220,6 +243,7 @@ struct ground_probe
 			return;
 		}
 		shape_water = Shape.water;
+		shape_grass = false;
 		auto const vertex{[&Shape](gfx::basic_index const Index) { return world_geometry::plan_point(Shape.Point(Index)); }};
 		for (std::size_t index = 0; index + 2 < Shape.indices.size(); index += 3)
 		{
@@ -240,6 +264,7 @@ struct ground_probe
 			return;
 		}
 		shape_water = is_water(Shape);
+		shape_grass = is_grass(Shape);
 		if (false == data.vertices.empty())
 		{
 			auto const vertex{[&data](std::size_t const Index) { return world_geometry::plan_point(glm::dvec3{data.vertices[Index].position}); }};
@@ -274,6 +299,32 @@ bool inside(std::vector<glm::dvec2> const &Outline, double const X, double const
 	return result;
 }
 
+// the grass grown on the heightmap terrain at the point of the scenery, dense enough to hide a bird
+bool terrain_grass(double const X, double const Z)
+{
+	auto const *chunk{EditorTerrain.chunk(heightmap::chunk_at(X, Z), false)};
+	if (chunk == nullptr)
+	{
+		return false;
+	}
+	auto const &data{chunk->data()};
+	auto const side{static_cast<std::size_t>(data.grass) + 1};
+	if ((data.grass <= 0) || (data.grass_density.size() < side * side))
+	{
+		return false;
+	}
+	auto const corner{data.corner()};
+	auto const sample{[&data](double const Value) { return std::clamp(static_cast<int>(std::lround(Value * data.grass)), 0, data.grass); }};
+	auto const ix{static_cast<std::size_t>(sample((X - corner.x) / heightmap::chunk_size))};
+	auto const iz{static_cast<std::size_t>(sample((Z - corner.y) / heightmap::chunk_size))};
+	auto density{0};
+	for (std::size_t kind = 0; (kind < heightmap::max_chunk_grass) && ((kind + 1) * side * side <= data.grass_density.size()); ++kind)
+	{
+		density += data.grass_density[kind * side * side + iz * side + ix];
+	}
+	return density > 60;
+}
+
 // the heightmap terrain under the point of the plan, and its bodies of water, as the ground. the chunk there is read from its file
 // if it isn't in memory yet: the deer are put far ahead of the camera, where the terrain isn't loaded for drawing. the terrain is
 // kept in the axes of the scenery: on a scenery put onto a body the point is located in them, and the heights found there are
@@ -291,7 +342,7 @@ void heightmap_ground(glm::dvec3 const &Point, ground_probe &Probe)
 	}
 	if (double y{0.0}; EditorTerrain.height_at(scenery.x, scenery.z, y))
 	{
-		Probe.surface(plan_height(y), false);
+		Probe.surface(plan_height(y), false, terrain_grass(scenery.x, scenery.z));
 	}
 	for (auto const &water : EditorTerrain.manifest().water)
 	{
@@ -308,6 +359,7 @@ struct ground
 	bool found{false}; // none: the ground of terrain models, or none loaded
 	double height{0.0};
 	bool water{false};
+	bool grass{false};
 };
 
 // the ground under the point, not higher than Ceiling. the deer go about in the plan (world_geometry::plan_point): the world itself
@@ -357,6 +409,7 @@ ground ground_at(glm::dvec3 const &Point, double const Ceiling)
 	result.found = probe.found;
 	result.height = probe.height;
 	result.water = probe.water;
+	result.grass = probe.grass;
 	return result;
 }
 
@@ -817,4 +870,37 @@ bool simulation::deer_herd::run(deer &Animal, double const Now) const
 	Animal.moved = Now;
 	move_deer(*Animal.model, world_geometry::plan_world_point(position), static_cast<float>(Animal.pitch));
 	return (Now - Animal.time >= Flighttime);
+}
+
+bool animals::PathAhead(TTrack *Track, double const Offset, double const Direction, double const Distance, Place &Result)
+{
+	path_place place;
+	if (false == path_ahead(Track, Offset, Direction, Distance, place))
+	{
+		return false;
+	}
+	Result.position = place.position;
+	Result.forward = place.forward;
+	return true;
+}
+
+animals::Ground animals::GroundAt(glm::dvec3 const &Point, double const Ceiling)
+{
+	auto const here{ground_at(Point, Ceiling)};
+	return {here.found, here.height, here.water, here.grass};
+}
+
+float animals::VatTurn(glm::dvec3 const &Heading, Clip const &Animation, int const Index, double const Frame, double const Time)
+{
+	return vat_turn(Heading, vat_clip{Animation.model, Animation.fps, Animation.frames, Animation.clips}, Index, Frame, Time);
+}
+
+TAnimModel *animals::MakeModel(Clip const &Animation, glm::dvec3 const &Position, float const Turn, float const Pitch, bool const Moving)
+{
+	return make_deer(vat_clip{Animation.model, Animation.fps, Animation.frames, Animation.clips}, Position, Turn, Pitch, Moving);
+}
+
+void animals::RemoveModel(TAnimModel *Model)
+{
+	remove_deer(Model);
 }
