@@ -41,7 +41,7 @@ constexpr animals::Clip Flight{"animals/wrobel_lot", 60.0, 33.0, 2};
 constexpr int Bounding{0};
 constexpr int Beating{1};
 // the leader of a flock: its speed, a sudden turn every so many seconds by so many degrees, how fast it turns
-constexpr double Leaderspeed{9.0};
+constexpr double Leaderspeed{6.5};
 constexpr double Turnevery0{1.2};
 constexpr double Turnevery1{2.4};
 constexpr double Turnangle0{45.0};
@@ -52,8 +52,8 @@ constexpr double Altitude0{2.0};
 constexpr double Altitude1{5.5};
 constexpr double Wirealtitude0{7.0};
 constexpr double Wirealtitude1{11.0};
-constexpr double Roamaltitude0{3.0};
-constexpr double Roamaltitude1{15.0};
+constexpr double Roamaltitude0{25.0};
+constexpr double Roamaltitude1{45.0};
 // the take-off: up to the height steeply, the leader turning every Takeoffturn0-Takeoffturn1 seconds by up to Takeoffangle
 constexpr double Takeoffclimb{4.0};
 constexpr double Takeoffturn0{0.35};
@@ -62,8 +62,8 @@ constexpr double Takeoffangle{70.0};
 // the birds: follow the leader up to Delay late, keep Spacing apart, the speeds and the sharpest turn they fly
 constexpr double Delay{0.35};
 constexpr double Spacing{0.7};
-constexpr double Speedmin{4.0};
-constexpr double Speedmax{12.0};
+constexpr double Speedmin{3.0};
+constexpr double Speedmax{9.0};
 constexpr double Accelerationmax{45.0};
 // the place in a flock: this far from the leader across and along, this far up and down, metres
 constexpr double Spread{3.0};
