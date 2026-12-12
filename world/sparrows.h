@@ -27,13 +27,13 @@ class basic_region;
 //   steeply, this way and that, and fly away to a side;
 // - every Global.sparrows_crossinterval metres the train covers, with the chance Global.sparrows_crosschance, a flock flies across
 //   the track ahead of the train, from one side to the other;
-// - 1-3 flocks fly about the scenery around the camera, coming from out of its sight and going when far.
 // a flock flies as sparrows do: after a leader which turns suddenly every second or two, each bird a little later than another
 // (the turn goes through the flock as a wave) and darting about on its own, keeping apart from the others, banking into the turns.
 // the wings are an animation baked into textures (the model animals/wrobel_lot, shader vat, vat_random -1): the bounding flight
 // (beats and the wings folded, the bird rising and falling in it) and the beats without a break, in a take-off and in a sharp
-// turn; the game moves the birds and picks the clip. without the model there are no sparrows (one line in the log). they aren't
-// parts of the scenery
+// turn; the game moves the birds and picks the clip. the model, its textures and the models of the birds are made once, when the
+// sparrows start, and kept: a flock takes them and gives them back. without the model there are no sparrows (one line in the log).
+// they aren't parts of the scenery
 namespace simulation
 {
 
@@ -49,8 +49,7 @@ class SparrowFlocks
 	enum class FlockKind
 	{
 		flushed, // off the wires over the track, away from it
-		crossing, // across the track ahead of the train
-		roaming // in the air about the scenery
+		crossing // across the track ahead of the train
 	};
 	// where the leader of a flock was at a moment: the birds follow it a little later each
 	struct Sample
@@ -79,7 +78,7 @@ class SparrowFlocks
 	struct Flock
 	{
 		FlockKind kind{FlockKind::flushed};
-		glm::dvec3 origin{0.0}; // the place on the track it's about (the plan); of a roaming flock the camera
+		glm::dvec3 origin{0.0}; // the place on the track it's about (the plan)
 		glm::dvec3 across{1.0, 0.0, 0.0}; // level, of length 1: towards the side of the track the flock keeps to (goes to)
 		double ground{0.0}; // the height the flock flies over
 		bool crossed{false}; // over the track (a crossing flock turns about only then)
@@ -96,17 +95,18 @@ class SparrowFlocks
 		std::vector<Bird> birds;
 	};
 
-	// the models and the textures read, before any is needed
+	// the models and the textures read and the models of the birds made, before any is needed
 	void Preload();
 	void Clear();
+	// a model of a bird made before, nullptr when all are flying; given back out of the scenery
+	TAnimModel *Take();
+	void Give(TAnimModel *Model);
 	// a flock flushed off the wires of the catenary ahead of the train; false where there are none
 	bool Flush(TDynamicObject const &Vehicle);
-	// a flock in the air about the scenery, out of sight of the camera at Camera
-	void Roam(glm::dvec3 const &Camera, double Now);
 	// a flock across the track ahead of the train; false where the path ahead isn't plain
 	bool Cross(TDynamicObject const &Vehicle);
 	// Count birds of a new flock at the leader, Takeoff: from where they sat
-	void Populate(Flock &Group, int Count, bool Takeoff, double Now) const;
+	void Populate(Flock &Group, int Count, bool Takeoff, double Now);
 	// a step of the flock of Step seconds at the time Now
 	void Fly(Flock &Group, double Step, double Now) const;
 	void Steer(Flock &Group, Bird &Member, double Step, double Now) const;
@@ -115,13 +115,12 @@ class SparrowFlocks
 	// the models of the birds moved to where they are
 	void Place(Flock &Group, double Now) const;
 	// the flock with the train at Train: true once the train is past it, or it flew far away
-	bool Tend(Flock &Group, glm::dvec3 const &Train, double Deltatime, double Now) const;
+	bool Tend(Flock &Group, glm::dvec3 const &Train, double Deltatime, double Now);
 
 	std::vector<Flock> m_flocks;
+	std::vector<TAnimModel *> m_pool; // the models of the birds made and not flying, out of the scenery
 	double m_travelled{0.0}; // by the train since the last crossing, metres
 	bool m_horn{false}; // the horn sounded in the frame before
-	double m_nextRoam{0.0}; // the time of the simulation a roaming flock may be put at
-	int m_roaming{2}; // roaming flocks at a time, 1-3, drawn when the sparrows start
 	bool m_preloaded{false};
 	bool m_found{false}; // the model of the sparrow is there
 	scene::basic_region const *m_region{nullptr}; // of the scenery the flocks were put in

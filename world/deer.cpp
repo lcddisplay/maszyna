@@ -1498,12 +1498,6 @@ bool animals::PathAhead(TTrack *Track, double const Offset, double const Directi
 	return true;
 }
 
-animals::Ground animals::GroundAt(glm::dvec3 const &Point, double const Ceiling)
-{
-	auto const here{ground_at(Point, Ceiling)};
-	return {here.found, here.height, here.water};
-}
-
 float animals::VatTurn(glm::dvec3 const &Heading, Clip const &Animation, int const Index, double const Frame, double const Time)
 {
 	return vat_turn(Heading, vat_clip{Animation.model, Animation.fps, Animation.frames, Animation.clips}, Index, Frame, Time);
@@ -1512,9 +1506,4 @@ float animals::VatTurn(glm::dvec3 const &Heading, Clip const &Animation, int con
 TAnimModel *animals::MakeModel(Clip const &Animation, glm::dvec3 const &Position, float const Turn, float const Pitch, bool const Moving)
 {
 	return make_deer(vat_clip{Animation.model, Animation.fps, Animation.frames, Animation.clips}, Position, Turn, Pitch, Moving);
-}
-
-void animals::RemoveModel(TAnimModel *Model)
-{
-	remove_deer(Model);
 }
