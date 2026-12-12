@@ -19,6 +19,7 @@ http://mozilla.org/MPL/2.0/.
 #include <optional>
 #include <string>
 #include <string_view>
+#include <span>
 #include "utilities/Globals.h"
 #include "utilities/utilities.h"
 #include "model/AnimModel.h"
@@ -167,7 +168,63 @@ bool is_water(scene::shape_node const &Shape)
 	return scene::shape_blocks::WaterMaterial(material->GetName());
 }
 
-// a shape of grass or of bushes: grass, traw(a), laka, meadow, chwast, krzak, krzew or bush in the name of its material
+// a letter of a name of a file (the bytes of utf-8 past ascii count as letters)
+bool is_letter(char const Character)
+{
+	auto const byte{static_cast<unsigned char>(Character)};
+	return (byte >= 0x80) || (std::isalpha(byte) != 0);
+}
+
+// a part in a word of a name, as the field insects read the names: a long part anywhere in it (grassdarkgreen); a short one, the
+// polish stems, at its start only, and pole and laka going on by at most a few letters (polem), not into another word (polerowany)
+bool part_of(std::string_view const Word, std::string_view const Part)
+{
+	constexpr std::size_t shortPart{4};
+	constexpr std::size_t ending{4};
+	if (Part.size() > shortPart)
+	{
+		return Word.find(Part) != std::string_view::npos;
+	}
+	if (false == Word.starts_with(Part))
+	{
+		return false;
+	}
+	return ((Part != "pole") && (Part != "laka")) || (Word.size() <= Part.size() + ending);
+}
+
+// a part of the list in a word of the name (the words are what is between the characters which aren't letters)
+bool in_a_word(std::string_view const Name, std::span<std::string_view const> const Parts)
+{
+	std::size_t start{0};
+	while (start < Name.size())
+	{
+		while ((start < Name.size()) && (false == is_letter(Name[start])))
+		{
+			++start;
+		}
+		auto end{start};
+		while ((end < Name.size()) && is_letter(Name[end]))
+		{
+			++end;
+		}
+		auto const word{Name.substr(start, end - start)};
+		if ((false == word.empty()) && std::ranges::any_of(Parts, [word](std::string_view const Part) { return part_of(word, Part); }))
+		{
+			return true;
+		}
+		start = end;
+	}
+	return false;
+}
+
+std::string lowered(std::string Name)
+{
+	std::ranges::transform(Name, Name.begin(), [](unsigned char const Character) { return static_cast<char>(std::tolower(Character)); });
+	return Name;
+}
+
+// a shape of grass, by the name of its material, the way the field insects take it: grass, traw(a), laka, meadow, field or pole in
+// a word, or a bank of water; not the snow, the plowed fields, nor the names which only have the words in them
 bool is_grass(scene::shape_node const &Shape)
 {
 	if (GfxRenderer == nullptr)
@@ -179,10 +236,69 @@ bool is_grass(scene::shape_node const &Shape)
 	{
 		return false;
 	}
-	auto name{material->GetName()};
-	std::ranges::transform(name, name.begin(), [](unsigned char const Character) { return static_cast<char>(std::tolower(Character)); });
-	constexpr std::array<std::string_view, 8> words{"grass", "traw", "laka", "meadow", "chwast", "krzak", "krzew", "bush"};
-	return std::ranges::any_of(words, [&name](std::string_view const Word) { return name.find(Word) != std::string::npos; });
+	auto const name{lowered(material->GetName())};
+	constexpr std::array<std::string_view, 11> notGrass{"snow", "snieg", "zima", "winter", "nastaw", "przewod", "driver", "topol", "tower", "plowed", "orane"};
+	constexpr std::array<std::string_view, 11> water{"water", "woda", "wody", "rzek", "river", "staw", "jezior", "lake", "pond", "bagn", "swamp"};
+	constexpr std::array<std::string_view, 6> grass{"grass", "traw", "laka", "meadow", "field", "pole"};
+	if (std::ranges::any_of(notGrass, [&name](std::string_view const Part) { return name.find(Part) != std::string::npos; }))
+	{
+		return false;
+	}
+	if (in_a_word(name, water))
+	{
+		return (name.find("bank") != std::string::npos) || (name.find("brzeg") != std::string::npos);
+	}
+	return in_a_word(name, grass);
+}
+
+// a model of grass or of bushes (grass_l61, trawa, chwasty, krzak and the like, not of the winter) standing this near the point of
+// the plan, metres
+constexpr double Grassmodelnear{6.0};
+
+bool grass_model(TAnimModel const *Instance, glm::dvec3 const &Point)
+{
+	if ((Instance == nullptr) || (Instance->Model() == nullptr))
+	{
+		return false;
+	}
+	auto const place{world_geometry::plan_point(Instance->location())};
+	if (glm::length(glm::dvec2{place.x - Point.x, place.z - Point.z}) > Grassmodelnear)
+	{
+		return false;
+	}
+	auto const name{lowered(Instance->Model()->NameGet())};
+	constexpr std::array<std::string_view, 4> winter{"snow", "snieg", "zima", "winter"};
+	constexpr std::array<std::string_view, 12> grass{"grass", "traw", "turzyc", "laka", "meadow", "chwast", "zboz", "kwiat", "flower", "krzak", "krzew", "bush"};
+	if (std::ranges::any_of(winter, [&name](std::string_view const Part) { return name.find(Part) != std::string::npos; }))
+	{
+		return false;
+	}
+	return in_a_word(name, grass);
+}
+
+bool grass_model_near(glm::dvec3 const &Point)
+{
+	if (simulation::Region == nullptr)
+	{
+		return false;
+	}
+	auto const position{world_geometry::plan_world_point(Point)};
+	for (auto const *section : simulation::Region->sections(position, static_cast<float>(Grassmodelnear)))
+	{
+		for (auto const &cell : section->m_cells)
+		{
+			if (glm::length(cell.m_area.center - position) > cell.m_area.radius + Grassmodelnear)
+			{
+				continue;
+			}
+			auto const near{[&Point](TAnimModel const *Instance) { return grass_model(Instance, Point); }};
+			if (std::ranges::any_of(cell.m_instancesopaque, near) || std::ranges::any_of(cell.m_instancetranslucent, near))
+			{
+				return true;
+			}
+		}
+	}
+	return false;
 }
 
 // what's looked for under a point: its place, the highest ground found so far
@@ -193,30 +309,35 @@ struct ground_probe
 	bool found{false};
 	double height{0.0};
 	bool water{false}; // the highest surface found is water
-	bool grass{false}; // the highest surface found is grass (or bushes)
+	bool grass{false}; // a shape of grass at the point (whatever its height), or the grass of the heightmap terrain
 	bool shape_water{false}; // of the shape looked through
 	bool shape_grass{false};
+	bool grass_only{false}; // the shape looked through tells the grass only (its ground is the one of the logic)
 
 	// a surface of the height (in the plan) under the point
-	void surface(double const Height, bool const Water, bool const Grass = false)
+	void surface(double const Height, bool const Water)
 	{
 		if ((Height <= ceiling) && ((false == found) || (Height > height)))
 		{
 			found = true;
 			height = Height;
 			water = Water;
-			grass = Grass;
 		}
 	}
 
 	void triangle(glm::dvec3 const &A, glm::dvec3 const &B, glm::dvec3 const &C)
 	{
-		if (double y{0.0}; triangle_height(A, B, C, point.x, point.z, y) && (y <= ceiling) && ((false == found) || (y > height)))
+		double y{0.0};
+		if (false == triangle_height(A, B, C, point.x, point.z, y))
+		{
+			return;
+		}
+		grass = grass || shape_grass;
+		if ((false == grass_only) && (y <= ceiling) && ((false == found) || (y > height)))
 		{
 			found = true;
 			height = y;
 			water = shape_water;
-			grass = shape_grass;
 		}
 	}
 
@@ -247,6 +368,7 @@ struct ground_probe
 		}
 		shape_water = Shape.water;
 		shape_grass = false;
+		grass_only = false;
 		auto const vertex{[&Shape](gfx::basic_index const Index) { return world_geometry::plan_point(Shape.Point(Index)); }};
 		for (std::size_t index = 0; index + 2 < Shape.indices.size(); index += 3)
 		{
@@ -256,9 +378,10 @@ struct ground_probe
 
 	void shape(scene::shape_node const &Shape)
 	{
-		if (Shape.Restored())
+		// made of the cache of the shapes, whose ground of the logic stands for it (storedShape()): only whether it's grass
+		grass_only = Shape.Restored();
+		if (grass_only && grass)
 		{
-			// made of the cache of the shapes, whose ground of the logic stands for it (storedShape())
 			return;
 		}
 		auto const &data{Shape.data()};
@@ -266,8 +389,12 @@ struct ground_probe
 		{
 			return;
 		}
-		shape_water = is_water(Shape);
 		shape_grass = is_grass(Shape);
+		if (grass_only && (false == shape_grass))
+		{
+			return;
+		}
+		shape_water = is_water(Shape);
 		if (false == data.vertices.empty())
 		{
 			auto const vertex{[&data](std::size_t const Index) { return world_geometry::plan_point(glm::dvec3{data.vertices[Index].position}); }};
@@ -345,7 +472,8 @@ void heightmap_ground(glm::dvec3 const &Point, ground_probe &Probe)
 	}
 	if (double y{0.0}; EditorTerrain.height_at(scenery.x, scenery.z, y))
 	{
-		Probe.surface(plan_height(y), false, terrain_grass(scenery.x, scenery.z));
+		Probe.surface(plan_height(y), false);
+		Probe.grass = Probe.grass || terrain_grass(scenery.x, scenery.z);
 	}
 	for (auto const &water : EditorTerrain.manifest().water)
 	{
@@ -1553,7 +1681,7 @@ bool animals::PathAhead(TTrack *Track, double const Offset, double const Directi
 animals::Ground animals::GroundAt(glm::dvec3 const &Point, double const Ceiling)
 {
 	auto const here{ground_at(Point, Ceiling)};
-	return {here.found, here.height, here.water, here.grass};
+	return {here.found, here.height, here.water, here.grass || grass_model_near(Point)};
 }
 
 float animals::VatTurn(glm::dvec3 const &Heading, Clip const &Animation, int const Index, double const Frame, double const Time)

@@ -39,27 +39,47 @@ namespace
 constexpr animals::Clip Flight{"animals/wrobel_lot", 60.0, 33.0, 2};
 constexpr int Bounding{0};
 constexpr int Beating{1};
-// the leader of a flock: its speed, a sudden turn every so many seconds by so many degrees, how fast it turns
-constexpr double Leaderspeed{9.0};
+// the leader of a flock: its speed (out of the grass, across the track), a sudden turn every so many seconds by so many degrees, how
+// fast it turns
+constexpr double Flushspeed{8.0};
+constexpr double Crossspeed{6.0};
 constexpr double Turnevery0{1.2};
 constexpr double Turnevery1{2.4};
 constexpr double Turnangle0{45.0};
 constexpr double Turnangle1{120.0};
 constexpr double Turnrate{260.0};
-// the height it flies at over the ground, metres
-constexpr double Altitude0{2.0};
-constexpr double Altitude1{5.5};
+// the height it flies at over the ground, metres; across the track higher, over the rails
+constexpr double Altitude0{2.5};
+constexpr double Altitude1{6.0};
+constexpr double Crossaltitude0{5.0};
+constexpr double Crossaltitude1{9.0};
+// across the track it zigzags: a turn every Zigzag0-Zigzag1 seconds, to at most Zigzagangle degrees off the way across
+constexpr double Zigzag0{0.5};
+constexpr double Zigzag1{1.0};
+constexpr double Zigzagangle{50.0};
+// the take-off: up to the height steeply, the leader turning every Takeoffturn0-Takeoffturn1 seconds by up to Takeoffangle
+constexpr double Takeoffclimb{4.0};
+constexpr double Takeoffturn0{0.35};
+constexpr double Takeoffturn1{0.7};
+constexpr double Takeoffangle{70.0};
 // the birds: follow the leader up to Delay late, keep Spacing apart, the speeds and the sharpest turn they fly
 constexpr double Delay{0.35};
 constexpr double Spacing{0.7};
-constexpr double Speedmin{5.0};
-constexpr double Speedmax{13.0};
+constexpr double Speedmin{4.0};
+constexpr double Speedmax{12.0};
 constexpr double Accelerationmax{45.0};
 // the place in a flock: this far from the leader across and along, this far up and down, metres
 constexpr double Spread{3.0};
 constexpr double Spreadup{0.8};
-// the beats without a break this long after the take-off, and in a turn sharper than this (m/s^2)
-constexpr double Takeofftime{1.2};
+// each bird darts about on its own: a pull of Jitter m/s^2 (Takeoffjitter in the take-off) in a way of its own, every
+// Jitterevery0-Jitterevery1 seconds another; and weaves Wobble metres about its place
+constexpr double Jitter{14.0};
+constexpr double Takeoffjitter{26.0};
+constexpr double Jitterevery0{0.15};
+constexpr double Jitterevery1{0.35};
+constexpr double Wobble{1.4};
+// the take-off this long, the beats without a break in it, and in a turn sharper than this (m/s^2)
+constexpr double Takeofftime{2.0};
 constexpr double Sharpturn{15.0};
 // banking: this many degrees for a m/s^2 of the turn, at most Maxroll
 constexpr double Rollrate{1.6};
@@ -72,10 +92,12 @@ constexpr double Flushtime{2.5};
 constexpr double Flushnear{25.0};
 constexpr double Flushfar{120.0};
 constexpr double Flushstep{12.0};
-constexpr std::array<double, 2> Flushaside{6.0, 10.0};
-// a crossing flock starts this far from the axis of the track, metres, and crosses it about Crossmargin seconds ahead of the train
+constexpr std::array<double, 5> Flushaside{4.0, 6.0, 8.0, 11.0, 14.0};
+// a crossing flock starts this far from the axis of the track, metres, and crosses it Crossahead0-Crossahead1 metres ahead of the
+// front of the train, seen from the cab
 constexpr double Crossaside{35.0};
-constexpr double Crossmargin{1.0};
+constexpr double Crossahead0{60.0};
+constexpr double Crossahead1{150.0};
 // where there's no plain path ahead, the next crossing is looked for this much farther, metres
 constexpr double Retrydistance{200.0};
 // a flock goes when the train is past it (came this close and is this much farther now), when it flew this far, or this old
@@ -339,9 +361,10 @@ bool simulation::SparrowFlocks::Flush(TDynamicObject const &Vehicle)
 	// up and away from the track, a little askew
 	group.heading = turned(grass.across, LocalRandom(-35.0, 35.0));
 	group.headingTarget = group.heading;
-	group.altitude = LocalRandom(Altitude0 + 1.0, Altitude1);
-	group.nextTurn = now + LocalRandom(Turnevery0, Turnevery1);
-	group.leaderVelocity = group.heading * (Leaderspeed * 0.5) + glm::dvec3{0.0, 3.0, 0.0};
+	group.altitude = LocalRandom(Altitude0 + 1.5, Altitude1 + 1.0);
+	group.speed = Flushspeed;
+	group.nextTurn = now + LocalRandom(Takeoffturn0, Takeoffturn1);
+	group.leaderVelocity = group.heading * (group.speed * 0.4) + glm::dvec3{0.0, Takeoffclimb, 0.0};
 	Populate(group, true, now);
 	WriteLog(std::format("Sparrows flushed at {:.1f} {:.1f} {:.1f}, {} of them", grass.ground.x, grass.ground.y, grass.ground.z, group.birds.size()));
 	m_flocks.emplace_back(std::move(group));
@@ -351,8 +374,8 @@ bool simulation::SparrowFlocks::Flush(TDynamicObject const &Vehicle)
 bool simulation::SparrowFlocks::Cross(TDynamicObject const &Vehicle)
 {
 	auto const speed{std::abs(Vehicle.physics->V())};
-	// about Crossmargin seconds ahead of the train when over the track
-	auto const distance{std::clamp(speed * (Crossaside / Leaderspeed + Crossmargin) + 30.0, 50.0, 400.0)};
+	// over the track Crossahead0-Crossahead1 metres ahead of the train, which comes on in the time it flies there
+	auto const distance{std::min(speed * Crossaside / Crossspeed + LocalRandom(Crossahead0, Crossahead1), 800.0)};
 	auto const front{frontOf(Vehicle)};
 	animals::Place place;
 	if (false == animals::PathAhead(front.track, front.offset, front.direction, distance, place))
@@ -368,12 +391,13 @@ bool simulation::SparrowFlocks::Cross(TDynamicObject const &Vehicle)
 	// over the rails
 	group.ground = place.position.y;
 	group.born = now;
-	group.altitude = LocalRandom(Altitude0 + 0.5, Altitude1);
+	group.altitude = LocalRandom(Crossaltitude0, Crossaltitude1);
+	group.speed = Crossspeed;
 	group.leader = place.position - group.across * Crossaside + glm::dvec3{0.0, group.altitude, 0.0};
 	group.heading = turned(group.across, LocalRandom(-25.0, 25.0));
 	group.headingTarget = group.heading;
-	group.leaderVelocity = group.heading * Leaderspeed;
-	group.nextTurn = now;
+	group.leaderVelocity = group.heading * group.speed;
+	group.nextTurn = now + LocalRandom(Zigzag0, Zigzag1);
 	Populate(group, false, now);
 	WriteLog(std::format("Sparrows put across the track at {:.1f} {:.1f} {:.1f}, {} of them", place.position.x, place.position.y, place.position.z, group.birds.size()));
 	m_flocks.emplace_back(std::move(group));
@@ -397,8 +421,8 @@ void simulation::SparrowFlocks::Populate(Flock &Group, bool const Takeoff, doubl
 		if (Takeoff)
 		{
 			// from the grass about the place, all at once
-			member.position = Group.leader + glm::dvec3{LocalRandom(-2.5, 2.5), 0.1, LocalRandom(-2.5, 2.5)};
-			member.velocity = Group.across * 2.0 + glm::dvec3{0.0, 2.5, 0.0};
+			member.position = Group.leader + glm::dvec3{LocalRandom(-3.0, 3.0), 0.1, LocalRandom(-3.0, 3.0)};
+			member.velocity = Group.across * LocalRandom(0.5, 2.5) + glm::dvec3{LocalRandom(-1.5, 1.5), LocalRandom(2.0, 4.5), LocalRandom(-1.5, 1.5)};
 			member.clip = Beating;
 		}
 		else
@@ -444,31 +468,21 @@ bool simulation::SparrowFlocks::Tend(Flock &Group, glm::dvec3 const &Train, doub
 
 void simulation::SparrowFlocks::Fly(Flock &Group, double const Step, double const Now) const
 {
-	// the leader turns suddenly every so often, keeping to its side of the track (a crossing flock once over it)
-	auto const aside{glm::dot(Group.leader - Group.origin, Group.across)};
-	if ((Group.kind == FlockKind::crossing) && (false == Group.crossed) && (aside > 15.0))
+	if ((Group.kind == FlockKind::crossing) && (false == Group.crossed) && (glm::dot(Group.leader - Group.origin, Group.across) > 15.0))
 	{
 		Group.crossed = true;
 		Group.nextTurn = Now + LocalRandom(Turnevery0, Turnevery1);
 	}
-	auto const turns{(Group.kind == FlockKind::flushed) || Group.crossed};
-	if (turns && (Now >= Group.nextTurn))
+	if (Now >= Group.nextTurn)
 	{
-		auto target{turned(Group.heading, LocalRandom(Turnangle0, Turnangle1) * (LocalRandom(0.0, 1.0) < 0.5 ? -1.0 : 1.0))};
-		if ((aside < Keepaway) && (glm::dot(target, Group.across) < 0.0))
-		{
-			// not back to the track: the turn mirrored
-			target -= Group.across * (2.0 * glm::dot(target, Group.across));
-		}
-		Group.headingTarget = level(target);
-		Group.altitude = LocalRandom(Altitude0, Altitude1);
-		Group.nextTurn = Now + LocalRandom(Turnevery0, Turnevery1);
+		Turn(Group, Now);
 	}
 	auto const angle{degrees(std::atan2(glm::dot(Group.headingTarget, leftOf(Group.heading)), glm::dot(Group.headingTarget, Group.heading)))};
 	auto const most{Turnrate * Step};
 	Group.heading = level(turned(Group.heading, -std::clamp(angle, -most, most)));
-	auto velocity{Group.heading * Leaderspeed};
-	velocity.y = std::clamp((Group.ground + Group.altitude - Group.leader.y) * 1.2, -2.0, 3.0);
+	auto velocity{Group.heading * Group.speed};
+	auto const climb{((Group.kind == FlockKind::flushed) && (Now - Group.born < Takeofftime)) ? Takeoffclimb : 3.0};
+	velocity.y = std::clamp((Group.ground + Group.altitude - Group.leader.y) * 1.2, -2.0, climb);
 	Group.leaderVelocity = velocity;
 	Group.leader += velocity * Step;
 	Group.history.push_back({Now, Group.leader, Group.leaderVelocity});
@@ -482,6 +496,38 @@ void simulation::SparrowFlocks::Fly(Flock &Group, double const Step, double cons
 	}
 }
 
+void simulation::SparrowFlocks::Turn(Flock &Group, double const Now)
+{
+	auto const side{LocalRandom(0.0, 1.0) < 0.5 ? -1.0 : 1.0};
+	glm::dvec3 target;
+	if ((Group.kind == FlockKind::crossing) && (false == Group.crossed))
+	{
+		// across the track zigzagging, the way across kept
+		Group.headingTarget = turned(Group.across, LocalRandom(-Zigzagangle, Zigzagangle));
+		Group.nextTurn = Now + LocalRandom(Zigzag0, Zigzag1);
+		return;
+	}
+	if ((Group.kind == FlockKind::flushed) && (Now - Group.born < Takeofftime))
+	{
+		// up from the grass this way and that
+		target = turned(Group.heading, LocalRandom(0.0, Takeoffangle) * side);
+		Group.nextTurn = Now + LocalRandom(Takeoffturn0, Takeoffturn1);
+	}
+	else
+	{
+		// a sudden turn, now and then
+		target = turned(Group.heading, LocalRandom(Turnangle0, Turnangle1) * side);
+		Group.nextTurn = Now + LocalRandom(Turnevery0, Turnevery1);
+		Group.altitude = (Group.kind == FlockKind::crossing) ? LocalRandom(Crossaltitude0, Crossaltitude1) : LocalRandom(Altitude0, Altitude1);
+	}
+	if ((glm::dot(Group.leader - Group.origin, Group.across) < Keepaway) && (glm::dot(target, Group.across) < 0.0))
+	{
+		// not back to the track: the turn mirrored
+		target -= Group.across * (2.0 * glm::dot(target, Group.across));
+	}
+	Group.headingTarget = level(target);
+}
+
 void simulation::SparrowFlocks::Steer(Flock &Group, Bird &Member, double const Step, double const Now) const
 {
 	// where the leader was Delay seconds ago
@@ -492,8 +538,18 @@ void simulation::SparrowFlocks::Steer(Flock &Group, Bird &Member, double const S
 	glm::dvec3 const wobble{std::sin(Member.wobbleRate[0] * 2.0 * std::numbers::pi * t + Member.wobblePhase[0]),
 	                        0.4 * std::sin(Member.wobbleRate[2] * 2.0 * std::numbers::pi * t + Member.wobblePhase[2]),
 	                        std::sin(Member.wobbleRate[1] * 2.0 * std::numbers::pi * t + Member.wobblePhase[1])};
-	auto const target{lead.position + Member.offset + wobble * 0.9};
-	auto acceleration{(lead.velocity + (target - Member.position) * 1.8 - Member.velocity) * 6.0};
+	auto const target{lead.position + Member.offset + wobble * Wobble};
+	if (Now >= Member.nextJitter)
+	{
+		// darts off another way
+		auto const takeoff{(Group.kind == FlockKind::flushed) && (t < Takeofftime)};
+		auto const strength{takeoff ? Takeoffjitter : Jitter};
+		// up rather than down in the take-off
+		auto const up{takeoff ? LocalRandom(0.0, 0.9) : LocalRandom(-0.6, 0.6)};
+		Member.jitter = level(glm::dvec3{LocalRandom(-1.0, 1.0), 0.0, LocalRandom(-1.0, 1.0)}) * strength + glm::dvec3{0.0, up * strength, 0.0};
+		Member.nextJitter = Now + LocalRandom(Jitterevery0, Jitterevery1);
+	}
+	auto acceleration{(lead.velocity + (target - Member.position) * 1.8 - Member.velocity) * 6.0 + Member.jitter};
 	for (auto const &other : Group.birds)
 	{
 		auto const apart{Member.position - other.position};

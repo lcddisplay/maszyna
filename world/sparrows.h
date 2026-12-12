@@ -69,6 +69,8 @@ class SparrowFlocks
 		double time{0.0};
 		double roll{0.0}; // banking into the turn, degrees
 		double lateral{0.0}; // its sideways acceleration, m/s^2
+		glm::dvec3 jitter{0.0}; // its own darting about, m/s^2, changed at nextJitter
+		double nextJitter{0.0};
 	};
 	struct Flock
 	{
@@ -85,6 +87,7 @@ class SparrowFlocks
 		glm::dvec3 heading{1.0, 0.0, 0.0}; // level, of length 1
 		glm::dvec3 headingTarget{1.0, 0.0, 0.0};
 		double altitude{3.0}; // over the ground, metres
+		double speed{9.0}; // of the leader, m/s
 		double nextTurn{0.0};
 		std::deque<Sample> history;
 		std::vector<Bird> birds;
@@ -102,6 +105,8 @@ class SparrowFlocks
 	// a step of the flock of Step seconds at the time Now
 	void Fly(Flock &Group, double Step, double Now) const;
 	void Steer(Flock &Group, Bird &Member, double Step, double Now) const;
+	// the leader picks the way it turns to next
+	static void Turn(Flock &Group, double Now);
 	// the models of the birds moved to where they are
 	void Place(Flock &Group, double Now) const;
 	// the flock with the train at Train: true once the train is past it, or it flew far away
