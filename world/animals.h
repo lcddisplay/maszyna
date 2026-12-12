@@ -43,7 +43,6 @@ struct Ground
 	bool found{false};
 	double height{0.0};
 	bool water{false};
-	bool grass{false}; // grass or bushes: the material of the shape, or the grass of the heightmap terrain
 };
 
 // the place Distance from Track at Offset along it, going Direction (1 towards its end, -1 towards its start); false where the

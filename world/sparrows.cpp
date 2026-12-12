@@ -30,6 +30,7 @@ http://mozilla.org/MPL/2.0/.
 #include "physics/vehicle.h"
 #include "world/Track.h"
 #include "world/worldgeometry.h"
+#include "world/Traction.h"
 
 namespace
 {
@@ -39,24 +40,20 @@ namespace
 constexpr animals::Clip Flight{"animals/wrobel_lot", 60.0, 33.0, 2};
 constexpr int Bounding{0};
 constexpr int Beating{1};
-// the leader of a flock: its speed (out of the grass, across the track), a sudden turn every so many seconds by so many degrees, how
-// fast it turns
-constexpr double Flushspeed{8.0};
-constexpr double Crossspeed{6.0};
+// the leader of a flock: its speed, a sudden turn every so many seconds by so many degrees, how fast it turns
+constexpr double Leaderspeed{9.0};
 constexpr double Turnevery0{1.2};
 constexpr double Turnevery1{2.4};
 constexpr double Turnangle0{45.0};
 constexpr double Turnangle1{120.0};
 constexpr double Turnrate{260.0};
-// the height it flies at over the ground, metres; across the track higher, over the rails
-constexpr double Altitude0{2.5};
-constexpr double Altitude1{6.0};
-constexpr double Crossaltitude0{5.0};
-constexpr double Crossaltitude1{9.0};
-// across the track it zigzags: a turn every Zigzag0-Zigzag1 seconds, to at most Zigzagangle degrees off the way across
-constexpr double Zigzag0{0.5};
-constexpr double Zigzag1{1.0};
-constexpr double Zigzagangle{50.0};
+// the height it flies at over the ground, metres: across the track, up from the wires (over the rails), about the scenery
+constexpr double Altitude0{2.0};
+constexpr double Altitude1{5.5};
+constexpr double Wirealtitude0{7.0};
+constexpr double Wirealtitude1{11.0};
+constexpr double Roamaltitude0{3.0};
+constexpr double Roamaltitude1{15.0};
 // the take-off: up to the height steeply, the leader turning every Takeoffturn0-Takeoffturn1 seconds by up to Takeoffangle
 constexpr double Takeoffclimb{4.0};
 constexpr double Takeoffturn0{0.35};
@@ -86,18 +83,31 @@ constexpr double Rollrate{1.6};
 constexpr double Maxroll{50.0};
 // a flock keeps this far from the track to its own side, metres
 constexpr double Keepaway{12.0};
-// the grass a flock is flushed from: this far ahead of the train (by its speed, Flushtime seconds of it), at these distances
-// from the axis of the track, metres
-constexpr double Flushtime{2.5};
-constexpr double Flushnear{25.0};
-constexpr double Flushfar{120.0};
-constexpr double Flushstep{12.0};
-constexpr std::array<double, 5> Flushaside{4.0, 6.0, 8.0, 11.0, 14.0};
-// a crossing flock starts this far from the axis of the track, metres, and crosses it Crossahead0-Crossahead1 metres ahead of the
-// front of the train, seen from the cab
+// the wires a flock sits on: this far ahead of the train (by its speed, Wiretime seconds of it), metres; the contact wire of the
+// catenary over the track or the one beside, this far from its axis and this high over its rails
+constexpr double Wiretime{2.5};
+constexpr double Wirenear{40.0};
+constexpr double Wirefar{150.0};
+constexpr double Wirestep{15.0};
+constexpr double Wireaside{7.5};
+constexpr double Wirelow{4.0};
+constexpr double Wirehigh{9.0};
+// the birds on the wires: so many, along this much of it either way, metres
+constexpr double Wirebirds0{15.0};
+constexpr double Wirebirds1{30.99};
+constexpr double Wirespread{6.0};
+// a crossing flock starts this far from the axis of the track, metres, and crosses it about Crossmargin seconds ahead of the train
 constexpr double Crossaside{35.0};
-constexpr double Crossahead0{60.0};
-constexpr double Crossahead1{150.0};
+constexpr double Crossmargin{1.0};
+// flocks in the air about the scenery: 1-3 of them at a time, a new one every Roamevery0-Roamevery1 seconds while fewer, put
+// Roamput0-Roamput1 metres from the camera; it turns back when farther than Roamrange, goes past Roamgone or this old
+constexpr double Roamevery0{5.0};
+constexpr double Roamevery1{15.0};
+constexpr double Roamput0{250.0};
+constexpr double Roamput1{400.0};
+constexpr double Roamrange{400.0};
+constexpr double Roamgone{600.0};
+constexpr double Roamoldest{150.0};
 // where there's no plain path ahead, the next crossing is looked for this much farther, metres
 constexpr double Retrydistance{200.0};
 // a flock goes when the train is past it (came this close and is this much farther now), when it flew this far, or this old
@@ -105,6 +115,8 @@ constexpr double Passedclose{200.0};
 constexpr double Passedmargin{150.0};
 constexpr double Farthest{900.0};
 constexpr double Oldest{45.0};
+// the newest flushed flock keeps another one off this long, seconds
+constexpr double Flushpause{8.0};
 // the steps of the flight, seconds
 constexpr double Stepmax{1.0 / 60.0};
 // the sun this far below the horizon is the night, degrees; a rain heavier than this (the overcast past 1) keeps them in
@@ -198,42 +210,68 @@ void moveBird(TAnimModel &Model, glm::dvec3 const &Position, float const Turn, f
 	simulation::Region->insert(&Model);
 }
 
-// a grass beside the path ahead of the train to flush a flock from: its place on the ground, the place of the track beside it and
-// the way across towards it; false where there's none
-struct GrassPlace
+// the contact wire of the catenary nearest to the place on the path: its point nearest to the place (the plan) and the way along it;
+// false where there's none over the track or the one beside
+struct WirePlace
 {
-	glm::dvec3 ground{0.0};
-	glm::dvec3 track{0.0};
-	glm::dvec3 across{1.0, 0.0, 0.0};
+	glm::dvec3 point{0.0};
+	glm::dvec3 along{1.0, 0.0, 0.0};
+	double distance{1e9};
 };
 
-bool grassBeside(animals::Place const &Place, double const Side, GrassPlace &Found)
+void nearestOnWire(TTraction const &Wire, glm::dvec3 const &Place, WirePlace &Found)
 {
-	glm::dvec3 const across{leftOf(Place.forward) * Side};
-	for (auto const aside : Flushaside)
+	auto const start{world_geometry::plan_point(Wire.pPoint1)};
+	auto const end{world_geometry::plan_point(Wire.pPoint2)};
+	glm::dvec2 const span{end.x - start.x, end.z - start.z};
+	auto const length2{glm::dot(span, span)};
+	if (length2 < 1.0)
 	{
-		auto const point{Place.position + across * aside};
-		auto const here{animals::GroundAt(point, Place.position.y + 3.0)};
-		if (here.found && here.grass && (false == here.water) && (std::abs(here.height - Place.position.y) < 4.0))
-		{
-			Found = {glm::dvec3{point.x, here.height, point.z}, Place.position, across};
-			return true;
-		}
+		return;
 	}
-	return false;
+	auto const share{std::clamp(glm::dot(glm::dvec2{Place.x - start.x, Place.z - start.z}, span) / length2, 0.0, 1.0)};
+	auto const point{glm::mix(start, end, share)};
+	auto const distance{glm::length(glm::dvec2{point.x - Place.x, point.z - Place.z})};
+	auto const height{point.y - Place.y};
+	if ((distance < Wireaside) && (height > Wirelow) && (height < Wirehigh) && (distance < Found.distance))
+	{
+		Found = {point, level(end - start), distance};
+	}
 }
 
-bool findGrass(TrainFront const &Front, double const Speed, GrassPlace &Found)
+bool findWire(animals::Place const &Place, WirePlace &Found)
 {
-	auto const first{LocalRandom(0.0, 1.0) < 0.5 ? -1.0 : 1.0};
-	for (auto distance{std::clamp(Speed * Flushtime, Flushnear, Flushfar)}; distance <= Flushfar + Flushstep * 4.0; distance += Flushstep)
+	auto const position{world_geometry::plan_world_point(Place.position)};
+	for (auto const *section : simulation::Region->sections(position, static_cast<float>(Wireaside * 2.0)))
 	{
-		animals::Place place;
-		if (false == animals::PathAhead(Front.track, Front.offset, Front.direction, distance, place))
+		for (auto const &cell : section->m_cells)
+		{
+			if (glm::length(cell.m_area.center - position) > cell.m_area.radius + Wireaside * 2.0)
+			{
+				continue;
+			}
+			for (auto const *wire : cell.m_traction)
+			{
+				if (wire != nullptr)
+				{
+					nearestOnWire(*wire, Place.position, Found);
+				}
+			}
+		}
+	}
+	return Found.distance < Wireaside;
+}
+
+// the wires ahead of the train with the place of the track under them; false where there are none
+bool wiresAhead(TrainFront const &Front, double const Speed, WirePlace &Found, animals::Place &Track)
+{
+	for (auto distance{std::clamp(Speed * Wiretime, Wirenear, Wirefar)}; distance <= Wirefar + Wirestep * 4.0; distance += Wirestep)
+	{
+		if (false == animals::PathAhead(Front.track, Front.offset, Front.direction, distance, Track))
 		{
 			return false;
 		}
-		if (grassBeside(place, first, Found) || grassBeside(place, -first, Found))
+		if (findWire(Track, Found))
 		{
 			return true;
 		}
@@ -294,12 +332,22 @@ void simulation::SparrowFlocks::Update(double const Deltatime)
 	auto const *mover{vehicle->physics};
 	auto const horn{(mover->WarningSignal() & 7) != 0};
 	auto const weather{flyingWeather()};
+	auto const now{Timer::GetTime()};
 	if (horn && (false == m_horn) && weather && (LocalRandom(0.0, 1.0) < Global.sparrows_flushchance) &&
-	    std::ranges::none_of(m_flocks, [](Flock const &Group) { return Group.kind == FlockKind::flushed; }))
+	    std::ranges::none_of(m_flocks, [now](Flock const &Group) { return (Group.kind == FlockKind::flushed) && (now - Group.born < Flushpause); }))
 	{
 		Flush(*vehicle);
 	}
 	m_horn = horn;
+	auto const camera{world_geometry::plan_point(glm::dvec3{Global.pCamera.Pos})};
+	if (weather && (now >= m_nextRoam))
+	{
+		m_nextRoam = now + LocalRandom(Roamevery0, Roamevery1);
+		if (std::ranges::count_if(m_flocks, [](Flock const &Group) { return Group.kind == FlockKind::roaming; }) < m_roaming)
+		{
+			Roam(camera, now);
+		}
+	}
 	m_travelled += std::abs(mover->V()) * Deltatime;
 	if ((Global.sparrows_crossinterval > 0.0) && (m_travelled >= Global.sparrows_crossinterval))
 	{
@@ -310,13 +358,21 @@ void simulation::SparrowFlocks::Update(double const Deltatime)
 		}
 	}
 	auto const train{world_geometry::plan_point(vehicle->GetPosition())};
-	auto const now{Timer::GetTime()};
-	std::erase_if(m_flocks, [this, &train, Deltatime, now](Flock &Group) { return Tend(Group, train, Deltatime, now); });
+	for (auto &group : m_flocks)
+	{
+		if (group.kind == FlockKind::roaming)
+		{
+			// a roaming flock keeps about the camera
+			group.origin = camera;
+		}
+	}
+	std::erase_if(m_flocks, [this, &train, &camera, Deltatime, now](Flock &Group) { return Tend(Group, Group.kind == FlockKind::roaming ? camera : train, Deltatime, now); });
 }
 
 void simulation::SparrowFlocks::Preload()
 {
 	m_preloaded = true;
+	m_roaming = static_cast<int>(LocalRandom(1.0, 3.99));
 	auto const name{std::string{Flight.model}};
 	// without the model there are no sparrows, quietly
 	m_found = (TModelsManager::GetModel(name + ".t3d", false, false) != nullptr);
@@ -344,38 +400,64 @@ void simulation::SparrowFlocks::Preload()
 
 bool simulation::SparrowFlocks::Flush(TDynamicObject const &Vehicle)
 {
-	GrassPlace grass;
-	if (false == findGrass(frontOf(Vehicle), std::abs(Vehicle.physics->V()), grass))
+	WirePlace wire;
+	animals::Place track;
+	if (false == wiresAhead(frontOf(Vehicle), std::abs(Vehicle.physics->V()), wire, track))
 	{
-		WriteLog("Sparrows not flushed: no grass beside the track ahead");
+		WriteLog("Sparrows not flushed: no wires of the catenary over the track ahead");
 		return false;
 	}
 	auto const now{Timer::GetTime()};
 	Flock group;
 	group.kind = FlockKind::flushed;
-	group.origin = grass.track;
-	group.across = grass.across;
-	group.ground = grass.ground.y;
+	group.origin = track.position;
+	group.across = leftOf(track.forward) * (LocalRandom(0.0, 1.0) < 0.5 ? -1.0 : 1.0);
+	// over the rails
+	group.ground = track.position.y;
 	group.born = now;
-	group.leader = grass.ground;
-	// up and away from the track, a little askew
-	group.heading = turned(grass.across, LocalRandom(-35.0, 35.0));
+	group.leader = wire.point;
+	// up off the wires and away to a side, a little askew
+	group.heading = turned(group.across, LocalRandom(-35.0, 35.0));
 	group.headingTarget = group.heading;
-	group.altitude = LocalRandom(Altitude0 + 1.5, Altitude1 + 1.0);
-	group.speed = Flushspeed;
+	group.altitude = LocalRandom(Wirealtitude0, Wirealtitude1);
 	group.nextTurn = now + LocalRandom(Takeoffturn0, Takeoffturn1);
-	group.leaderVelocity = group.heading * (group.speed * 0.4) + glm::dvec3{0.0, Takeoffclimb, 0.0};
-	Populate(group, true, now);
-	WriteLog(std::format("Sparrows flushed at {:.1f} {:.1f} {:.1f}, {} of them", grass.ground.x, grass.ground.y, grass.ground.z, group.birds.size()));
+	group.leaderVelocity = group.heading * (Leaderspeed * 0.4) + glm::dvec3{0.0, Takeoffclimb, 0.0};
+	Populate(group, static_cast<int>(LocalRandom(Wirebirds0, Wirebirds1)), true, now);
+	// sitting along the wire
+	for (auto &member : group.birds)
+	{
+		member.position = wire.point + wire.along * LocalRandom(-Wirespread, Wirespread) + glm::dvec3{0.0, 0.06, 0.0};
+	}
+	WriteLog(std::format("Sparrows flushed off the wires at {:.1f} {:.1f} {:.1f}, {} of them", wire.point.x, wire.point.y, wire.point.z, group.birds.size()));
 	m_flocks.emplace_back(std::move(group));
 	return true;
+}
+
+void simulation::SparrowFlocks::Roam(glm::dvec3 const &Camera, double const Now)
+{
+	auto const direction{turned(glm::dvec3{1.0, 0.0, 0.0}, LocalRandom(0.0, 360.0))};
+	auto const place{Camera + direction * LocalRandom(Roamput0, Roamput1)};
+	Flock group;
+	group.kind = FlockKind::roaming;
+	group.origin = Camera;
+	auto const here{animals::GroundAt(place, Camera.y + 200.0)};
+	group.ground = here.found ? here.height : Camera.y - 2.0;
+	group.born = Now;
+	group.altitude = LocalRandom(Roamaltitude0, Roamaltitude1);
+	group.leader = glm::dvec3{place.x, group.ground + group.altitude, place.z};
+	group.heading = turned(direction, LocalRandom(90.0, 270.0));
+	group.headingTarget = group.heading;
+	group.leaderVelocity = group.heading * Leaderspeed;
+	group.nextTurn = Now + LocalRandom(Turnevery0, Turnevery1);
+	Populate(group, flockSize(), false, Now);
+	m_flocks.emplace_back(std::move(group));
 }
 
 bool simulation::SparrowFlocks::Cross(TDynamicObject const &Vehicle)
 {
 	auto const speed{std::abs(Vehicle.physics->V())};
-	// over the track Crossahead0-Crossahead1 metres ahead of the train, which comes on in the time it flies there
-	auto const distance{std::min(speed * Crossaside / Crossspeed + LocalRandom(Crossahead0, Crossahead1), 800.0)};
+	// about Crossmargin seconds ahead of the train when over the track
+	auto const distance{std::clamp(speed * (Crossaside / Leaderspeed + Crossmargin) + 30.0, 50.0, 400.0)};
 	auto const front{frontOf(Vehicle)};
 	animals::Place place;
 	if (false == animals::PathAhead(front.track, front.offset, front.direction, distance, place))
@@ -391,22 +473,21 @@ bool simulation::SparrowFlocks::Cross(TDynamicObject const &Vehicle)
 	// over the rails
 	group.ground = place.position.y;
 	group.born = now;
-	group.altitude = LocalRandom(Crossaltitude0, Crossaltitude1);
-	group.speed = Crossspeed;
+	group.altitude = LocalRandom(Altitude0 + 0.5, Altitude1);
 	group.leader = place.position - group.across * Crossaside + glm::dvec3{0.0, group.altitude, 0.0};
 	group.heading = turned(group.across, LocalRandom(-25.0, 25.0));
 	group.headingTarget = group.heading;
-	group.leaderVelocity = group.heading * group.speed;
-	group.nextTurn = now + LocalRandom(Zigzag0, Zigzag1);
-	Populate(group, false, now);
+	group.leaderVelocity = group.heading * Leaderspeed;
+	group.nextTurn = now;
+	Populate(group, flockSize(), false, now);
 	WriteLog(std::format("Sparrows put across the track at {:.1f} {:.1f} {:.1f}, {} of them", place.position.x, place.position.y, place.position.z, group.birds.size()));
 	m_flocks.emplace_back(std::move(group));
 	return true;
 }
 
-void simulation::SparrowFlocks::Populate(Flock &Group, bool const Takeoff, double const Now) const
+void simulation::SparrowFlocks::Populate(Flock &Group, int const Count, bool const Takeoff, double const Now) const
 {
-	auto const count{flockSize()};
+	auto const count{Count};
 	Group.history.push_back({Now, Group.leader, Group.leaderVelocity});
 	for (int index = 0; index < count; ++index)
 	{
@@ -420,8 +501,8 @@ void simulation::SparrowFlocks::Populate(Flock &Group, bool const Takeoff, doubl
 		}
 		if (Takeoff)
 		{
-			// from the grass about the place, all at once
-			member.position = Group.leader + glm::dvec3{LocalRandom(-3.0, 3.0), 0.1, LocalRandom(-3.0, 3.0)};
+			// from where they sat, all at once
+			member.position = Group.leader;
 			member.velocity = Group.across * LocalRandom(0.5, 2.5) + glm::dvec3{LocalRandom(-1.5, 1.5), LocalRandom(2.0, 4.5), LocalRandom(-1.5, 1.5)};
 			member.clip = Beating;
 		}
@@ -447,7 +528,13 @@ bool simulation::SparrowFlocks::Tend(Flock &Group, glm::dvec3 const &Train, doub
 	auto const distance{glm::length(Group.leader - Train)};
 	Group.closest = std::min(Group.closest, distance);
 	auto const age{Now - Group.born};
-	if (Group.birds.empty() || ((Group.closest < Passedclose) && (distance > Group.closest + Passedmargin) && (age > 5.0)) || (distance > Farthest) || (age > Oldest))
+	auto gone{(distance > Farthest) || (age > Oldest) || ((Group.closest < Passedclose) && (distance > Group.closest + Passedmargin) && (age > 5.0))};
+	if (Group.kind == FlockKind::roaming)
+	{
+		// about the camera, while it's near
+		gone = (distance > Roamgone) || (age > Roamoldest);
+	}
+	if (Group.birds.empty() || gone)
 	{
 		for (auto const &member : Group.birds)
 		{
@@ -480,7 +567,7 @@ void simulation::SparrowFlocks::Fly(Flock &Group, double const Step, double cons
 	auto const angle{degrees(std::atan2(glm::dot(Group.headingTarget, leftOf(Group.heading)), glm::dot(Group.headingTarget, Group.heading)))};
 	auto const most{Turnrate * Step};
 	Group.heading = level(turned(Group.heading, -std::clamp(angle, -most, most)));
-	auto velocity{Group.heading * Group.speed};
+	auto velocity{Group.heading * Leaderspeed};
 	auto const climb{((Group.kind == FlockKind::flushed) && (Now - Group.born < Takeofftime)) ? Takeoffclimb : 3.0};
 	velocity.y = std::clamp((Group.ground + Group.altitude - Group.leader.y) * 1.2, -2.0, climb);
 	Group.leaderVelocity = velocity;
@@ -499,17 +586,16 @@ void simulation::SparrowFlocks::Fly(Flock &Group, double const Step, double cons
 void simulation::SparrowFlocks::Turn(Flock &Group, double const Now)
 {
 	auto const side{LocalRandom(0.0, 1.0) < 0.5 ? -1.0 : 1.0};
-	glm::dvec3 target;
 	if ((Group.kind == FlockKind::crossing) && (false == Group.crossed))
 	{
-		// across the track zigzagging, the way across kept
-		Group.headingTarget = turned(Group.across, LocalRandom(-Zigzagangle, Zigzagangle));
-		Group.nextTurn = Now + LocalRandom(Zigzag0, Zigzag1);
+		// straight across the track first
+		Group.nextTurn = Now + Turnevery0;
 		return;
 	}
+	glm::dvec3 target;
 	if ((Group.kind == FlockKind::flushed) && (Now - Group.born < Takeofftime))
 	{
-		// up from the grass this way and that
+		// up off the wires this way and that
 		target = turned(Group.heading, LocalRandom(0.0, Takeoffangle) * side);
 		Group.nextTurn = Now + LocalRandom(Takeoffturn0, Takeoffturn1);
 	}
@@ -518,9 +604,17 @@ void simulation::SparrowFlocks::Turn(Flock &Group, double const Now)
 		// a sudden turn, now and then
 		target = turned(Group.heading, LocalRandom(Turnangle0, Turnangle1) * side);
 		Group.nextTurn = Now + LocalRandom(Turnevery0, Turnevery1);
-		Group.altitude = (Group.kind == FlockKind::crossing) ? LocalRandom(Crossaltitude0, Crossaltitude1) : LocalRandom(Altitude0, Altitude1);
+		Group.altitude = Group.kind == FlockKind::roaming ? LocalRandom(Roamaltitude0, Roamaltitude1) : LocalRandom(Altitude0, Altitude1);
 	}
-	if ((glm::dot(Group.leader - Group.origin, Group.across) < Keepaway) && (glm::dot(target, Group.across) < 0.0))
+	if (Group.kind == FlockKind::roaming)
+	{
+		// about the camera: back towards it when far
+		if (glm::length(Group.leader - Group.origin) > Roamrange)
+		{
+			target = turned(level(Group.origin - Group.leader), LocalRandom(-60.0, 60.0));
+		}
+	}
+	else if ((glm::dot(Group.leader - Group.origin, Group.across) < Keepaway) && (glm::dot(target, Group.across) < 0.0))
 	{
 		// not back to the track: the turn mirrored
 		target -= Group.across * (2.0 * glm::dot(target, Group.across));
