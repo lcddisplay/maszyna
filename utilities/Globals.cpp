@@ -2766,6 +2766,7 @@ global_settings::ConfigParse_gfx_sky( cParser &Parser, std::string_view const To
     else if( Token == "sparrows.flushchance" ) { readvalue( sparrows_flushchance, 0.0f, 1.0f ); }
     else if( Token == "sparrows.crossinterval" ) { readvalue( sparrows_crossinterval, 0.0f, 100000.0f ); }
     else if( Token == "sparrows.crosschance" ) { readvalue( sparrows_crosschance, 0.0f, 1.0f ); }
+    else if( Token == "ravens" ) { readswitch( ravens ); }
     else if( Token == "deer.fleedistance" ) {
         // of the test builds before deer.reactiontime, never in a release: its value is passed over
         Parser.getTokens( 1 ); }
@@ -3452,6 +3453,7 @@ global_settings::export_as_text( std::ostream &Output ) const {
     export_as_text( Output, "sparrows.flushchance", sparrows_flushchance );
     export_as_text( Output, "sparrows.crossinterval", sparrows_crossinterval );
     export_as_text( Output, "sparrows.crosschance", sparrows_crosschance );
+    export_as_text( Output, "ravens", ravens );
     export_as_text( Output, "gfx.lights.shadows", std::string{ gfx_lights_shadows == 3 ? "high" : gfx_lights_shadows == 2 ? "medium" : gfx_lights_shadows == 1 ? "low" : "no" } );
     export_as_text( Output, "gfx.lights.shadows.cab", gfx_lights_shadows_cab );
     export_as_text( Output, "gfx.lights.shadows.lamps", gfx_lights_shadows_lamps );

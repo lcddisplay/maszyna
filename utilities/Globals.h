@@ -925,6 +925,8 @@ struct global_settings {
     float sparrows_flushchance { 0.35f }; // of a flock off the wires ahead at each sounding of the horn, 0-1
     float sparrows_crossinterval { 3000.0f }; // metres the train covers between the flocks across the track, 0 none
     float sparrows_crosschance { 0.3f }; // of a flock across the track at each interval, 0-1
+    // ravens flying across the sky in the daytime (world/ravens.cpp)
+    bool ravens { true };
     // shadows of the lamps (cube shadow maps), 0 none, 1 low, 2 medium, 3 high; see opengl46_local_shadows. for now the lamp of the
     // occupied cab, its shadows cast by the cab
     int gfx_lights_shadows { 2 };
