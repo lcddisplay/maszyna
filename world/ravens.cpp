@@ -27,6 +27,7 @@ http://mozilla.org/MPL/2.0/.
 #include "rendering/renderer.h"
 #include "vehicle/DynObj.h"
 #include "vehicle/Train.h"
+#include "physics/vehicle.h"
 #include "world/worldgeometry.h"
 
 namespace
@@ -45,37 +46,40 @@ constexpr double Beat0{3.0};
 constexpr double Beat1{6.0};
 constexpr double Glide0{4.0};
 constexpr double Glide1{10.0};
-// a flock: starts Start0-Start1 metres from the camera and passes it Pass metres aside at most; Height0-Height1 metres over the
-// track of the train; flies Speed0-Speed1 metres a second, turning by up to Turnrate degrees a second, another turn every
-// Turnevery0-Turnevery1 seconds; out of sight past Gone metres (or after Oldest seconds)
-constexpr double Start0{400.0};
-constexpr double Start1{700.0};
-constexpr double Pass{250.0};
-constexpr double Height0{40.0};
-constexpr double Height1{80.0};
+// a flock: crosses the way of the train Ahead0-Ahead1 metres ahead of it, within Askew degrees of square to it, from
+// Start0-Start1 metres aside; Height0-Height1 metres over the track of the train; flies Speed0-Speed1 metres a second, turning
+// by up to Turnrate degrees a second, another turn every Turnevery0-Turnevery1 seconds; out of sight past Gone metres from the
+// camera (or after Oldest seconds). not before the camera is within Cameranear metres of the train
+constexpr double Ahead0{150.0};
+constexpr double Ahead1{400.0};
+constexpr double Askew{30.0};
+constexpr double Start0{300.0};
+constexpr double Start1{500.0};
+constexpr double Height0{25.0};
+constexpr double Height1{45.0};
 constexpr double Speed0{11.0};
 constexpr double Speed1{14.0};
-constexpr double Turnrate{6.0};
+constexpr double Turnrate{2.0};
 constexpr double Turnevery0{4.0};
 constexpr double Turnevery1{10.0};
-constexpr double Gone{900.0};
+constexpr double Gone{600.0};
 constexpr double Oldest{240.0};
+constexpr double Cameranear{500.0};
 // banking: degrees for a degree a second of the turn
 constexpr double Rollrate{1.2};
-// ravens in a flock, and their places in it: across, up and down, behind the leader, metres; weaving Wobble metres about it
+// ravens in a flock (Ravens0 up to Global.ravens_flocksize), and their places in it: across, up and down, behind the leader,
+// metres; weaving Wobble metres about it
 constexpr double Ravens0{2.0};
-constexpr double Ravens1{6.99};
 constexpr double Spread{12.0};
 constexpr double Spreadup{4.0};
 constexpr double Behind{25.0};
 constexpr double Wobble{1.5};
-// flocks in the sky at once, the next one after Next0-Next1 seconds
+// flocks in the sky at once: 1 up to Global.ravens_maxflocks; the next one after Next0 (or less) up to Global.ravens_interval
+// seconds, the first one First0-First1 seconds after the start
 constexpr double Flocks0{1.0};
-constexpr double Flocks1{3.99};
 constexpr double Next0{8.0};
-constexpr double Next1{30.0};
-// the models of the ravens, made once and kept (as many as the flocks have at most)
-constexpr std::size_t Poolsize{18};
+constexpr double First0{3.0};
+constexpr double First1{10.0};
 // the sun this far below the horizon is the night, degrees; a rain heavier than this (the overcast past 1) keeps them in
 constexpr double Night{-4.0};
 constexpr double Heavyrain{1.5};
@@ -107,6 +111,33 @@ double frameAt(double const Frame, double const Time, double const Now)
 {
 	auto const frame{std::fmod(Frame + (Now - Time) * Flight.fps, Flight.frames)};
 	return frame < 0.0 ? frame + Flight.frames : frame;
+}
+
+// the way the train goes (where the occupied cab looks when it stands), level
+glm::dvec3 trainHeading(TDynamicObject const &Vehicle)
+{
+	auto const *mover{Vehicle.physics};
+	auto forward{mover->V() > 0.1};
+	if (std::abs(mover->V()) <= 0.1)
+	{
+		forward = (mover->CabOccupied() >= 0);
+	}
+	auto const front{Vehicle.VectorFront() * (forward ? 1.0 : -1.0)};
+	glm::dvec3 const flat{front.x, 0.0, front.z};
+	auto const length{glm::length(flat)};
+	return length > 1e-6 ? flat / length : glm::dvec3{1.0, 0.0, 0.0};
+}
+
+// flocks in the sky at once, at most, and the next one this many seconds later
+std::size_t wantedFlocks()
+{
+	return static_cast<std::size_t>(LocalRandom(Flocks0, std::max(1.0, static_cast<double>(Global.ravens_maxflocks)) + 0.99));
+}
+
+double nextFlock()
+{
+	auto const longest{static_cast<double>(Global.ravens_interval)};
+	return LocalRandom(std::min(Next0, longest), longest);
 }
 
 // the wings of a beat are where the glide holds them
@@ -178,11 +209,12 @@ void simulation::RavenFlocks::Update(double const Deltatime)
 	}
 	auto const now{Timer::GetTime()};
 	auto const camera{world_geometry::plan_point(glm::dvec3{Global.pCamera.Pos})};
-	if ((now >= m_nextSpawn) && (m_flocks.size() < m_wanted) && ravenWeather())
+	auto const train{world_geometry::plan_point(vehicle->GetPosition())};
+	if ((now >= m_nextSpawn) && (m_flocks.size() < m_wanted) && ravenWeather() && (glm::length(camera - train) < Cameranear))
 	{
-		Spawn(camera, world_geometry::plan_point(vehicle->GetPosition()).y, now);
-		m_wanted = static_cast<std::size_t>(LocalRandom(Flocks0, Flocks1));
-		m_nextSpawn = now + LocalRandom(Next0, Next1);
+		Spawn(train, trainHeading(*vehicle), now);
+		m_wanted = wantedFlocks();
+		m_nextSpawn = now + nextFlock();
 	}
 	std::erase_if(m_flocks, [this, &camera, Deltatime, now](Flock &Group) {
 		if (false == Tend(Group, camera, Deltatime, now))
@@ -200,7 +232,8 @@ void simulation::RavenFlocks::Update(double const Deltatime)
 void simulation::RavenFlocks::Preload()
 {
 	m_preloaded = true;
-	m_wanted = static_cast<std::size_t>(LocalRandom(Flocks0, Flocks1));
+	m_wanted = wantedFlocks();
+	m_nextSpawn = Timer::GetTime() + LocalRandom(First0, First1);
 	auto const name{std::string{Flight.model}};
 	// without the model there are no ravens, quietly
 	m_found = (TModelsManager::GetModel(name + ".t3d", false, false) != nullptr);
@@ -226,7 +259,9 @@ void simulation::RavenFlocks::Preload()
 	// the models of the ravens made now, out of the scenery till a flock takes them
 	auto const now{Timer::GetTime()};
 	glm::dvec3 const place{Global.pCamera.Pos};
-	while (m_pool.size() < Poolsize)
+	// as many as the flocks have at most
+	auto const poolsize{static_cast<std::size_t>(std::max(1.f, Global.ravens_maxflocks) * std::max(Ravens0, static_cast<double>(Global.ravens_flocksize)))};
+	while (m_pool.size() < poolsize)
 	{
 		auto *model{animals::MakeModel(Flight, place, animals::VatTurn(glm::dvec3{1.0, 0.0, 0.0}, Flight, Gliding, 0.0, now), 0.f, true)};
 		if (model == nullptr)
@@ -239,16 +274,19 @@ void simulation::RavenFlocks::Preload()
 	WriteLog(std::format("Ravens: the model and the textures of a raven read, {} ravens made", m_pool.size()));
 }
 
-void simulation::RavenFlocks::Spawn(glm::dvec3 const &Camera, double const Ground, double const Now)
+void simulation::RavenFlocks::Spawn(glm::dvec3 const &Train, glm::dvec3 const &Forward, double const Now)
 {
 	Flock group;
-	group.heading = turnedBy(glm::dvec3{1.0, 0.0, 0.0}, LocalRandom(0.0, 360.0));
-	group.leader = Camera - group.heading * LocalRandom(Start0, Start1) + leftSide(group.heading) * LocalRandom(-Pass, Pass);
-	group.leader.y = Ground + LocalRandom(Height0, Height1);
+	// across the way of the train ahead of it, from one side or the other
+	auto const crossing{Train + Forward * LocalRandom(Ahead0, Ahead1)};
+	auto const side{(LocalRandom(0.0, 1.0) < 0.5) ? -1.0 : 1.0};
+	group.heading = turnedBy(leftSide(Forward) * side, LocalRandom(-Askew, Askew));
+	group.leader = crossing - group.heading * LocalRandom(Start0, Start1);
+	group.leader.y = Train.y + LocalRandom(Height0, Height1);
 	group.speed = LocalRandom(Speed0, Speed1);
 	group.nextTurn = Now + LocalRandom(Turnevery0, Turnevery1);
 	group.born = Now;
-	auto const count{static_cast<int>(LocalRandom(Ravens0, Ravens1))};
+	auto const count{static_cast<int>(LocalRandom(Ravens0, std::max(Ravens0, static_cast<double>(Global.ravens_flocksize)) + 0.99))};
 	for (int index = 0; index < count; ++index)
 	{
 		Raven member;
