@@ -92,10 +92,12 @@ constexpr std::uint32_t RAIN_CELLS_SSBO = 34;
 // the haze of the snow the vehicles throw up, a map around the camera the fog volume takes into its density (gfx.snow.wake,
 // gfx::SnowWakeField, gl::weather_ubs::snow_wake_*)
 constexpr std::uint32_t SNOW_WAKE_TEX = 35;
+// the exposure worked out on the gpu (gl::exposure_data), which the script screens drawn as displays undo
+constexpr std::uint32_t EXPOSURE_SSBO = 36;
 // the picture of the snow of the glass with the layer (gfx::windscreen_water, water_snowbake.comp), read by the glasses of the snow
-constexpr std::uint32_t WATER_SNOW_BAKE_TEX = 36;
-constexpr std::uint32_t WATER_SNOW_RELIEF_TEX = 37;
-constexpr std::uint32_t PASS_BINDING_COUNT = 38;
+constexpr std::uint32_t WATER_SNOW_BAKE_TEX = 37;
+constexpr std::uint32_t WATER_SNOW_RELIEF_TEX = 38;
+constexpr std::uint32_t PASS_BINDING_COUNT = 39;
 // the offsets of the bindings above with dynamic offsets, in the order of the bindings
 constexpr std::uint32_t PASS_DYNAMIC_OFFSETS = 6;
 // the textures of a material take the bindings of their units (#pragma texture(name, unit, ...)), 0 .. MAX_TEXTURES - 1
