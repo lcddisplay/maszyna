@@ -927,6 +927,9 @@ struct global_settings {
     float sparrows_crosschance { 0.3f }; // of a flock across the track at each interval, 0-1
     // ravens flying across the sky in the daytime (world/ravens.cpp)
     bool ravens { true };
+    float ravens_maxflocks { 3.0f }; // flocks in the sky at once at most, 1-10
+    float ravens_flocksize { 6.0f }; // ravens in a flock at most, 2-20
+    float ravens_interval { 30.0f }; // seconds between the flocks at most, 5-600
     // shadows of the lamps (cube shadow maps), 0 none, 1 low, 2 medium, 3 high; see opengl46_local_shadows. for now the lamp of the
     // occupied cab, its shadows cast by the cab
     int gfx_lights_shadows { 2 };
