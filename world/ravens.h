@@ -21,7 +21,7 @@ class basic_region;
 
 // ravens in the sky (Global.ravens, on unless eu07.ini turns it off), in the daytime and not in a heavy rain: loose flocks of
 // ravens (1 up to Global.ravens_maxflocks of them at once, of 2 up to Global.ravens_flocksize, the next one in up to
-// Global.ravens_interval seconds) fly over the trees and the buildings, 25-45 m over the track, across it ahead of the train
+// Global.ravens_interval seconds) fly over the trees and the buildings, 15-30 m over the track, across it ahead of the train
 // (over it while the front is still 150-300 m away), from 150-250 m aside, and out of sight past 600 m from the camera. nothing
 // more: they don't care about the train.
 // a raven beats its wings for a few seconds and glides for a few more (the model animals/kruk_lot, shader vat, vat_random -1: the
