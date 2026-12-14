@@ -59,6 +59,13 @@ constexpr double Askew{30.0};
 constexpr double Start0{150.0};
 constexpr double Start1{250.0};
 constexpr double Retry{5.0};
+// now and then (Alongchance of the flocks) a flock flies along the track instead, towards the train, from Along0-Along1 metres
+// ahead of it, Alongside0-Alongside1 metres to the right or the left of the track
+constexpr double Alongchance{0.15};
+constexpr double Along0{350.0};
+constexpr double Along1{550.0};
+constexpr double Alongside0{2.0};
+constexpr double Alongside1{12.0};
 constexpr double Height0{15.0};
 constexpr double Height1{30.0};
 constexpr double Speed0{11.0};
@@ -224,13 +231,18 @@ void simulation::RavenFlocks::Update(double const Deltatime)
 	auto const train{world_geometry::plan_point(vehicle->GetPosition())};
 	if ((now >= m_nextSpawn) && (m_flocks.size() < m_wanted) && ravenWeather() && (glm::length(camera - train) < Cameranear))
 	{
-		// over the track when the front of the train is still Ahead0-Ahead1 metres from there
+		// over the track when the front of the train is still Ahead0-Ahead1 metres from there; or now and then along it
 		auto const speed{LocalRandom(Speed0, Speed1)};
 		auto const aside{LocalRandom(Start0, Start1)};
-		auto const distance{std::min(LocalRandom(Ahead0, Ahead1) + std::abs(vehicle->physics->V()) * aside / speed, Farthest)};
+		auto const along{LocalRandom(0.0, 1.0) < Alongchance};
+		auto distance{std::min(LocalRandom(Ahead0, Ahead1) + std::abs(vehicle->physics->V()) * aside / speed, Farthest)};
+		if (along)
+		{
+			distance = LocalRandom(Along0, Along1);
+		}
 		if (animals::Place crossing; aheadOfTrain(*vehicle, distance, crossing))
 		{
-			Spawn(crossing, speed, aside, now);
+			Spawn(crossing, speed, along ? 0.0 : aside, now);
 			m_wanted = wantedFlocks();
 			m_nextSpawn = now + nextFlock();
 		}
@@ -301,13 +313,23 @@ void simulation::RavenFlocks::Preload()
 void simulation::RavenFlocks::Spawn(animals::Place const &Crossing, double const Speed, double const Aside, double const Now)
 {
 	Flock group;
-	// across the track, from one side or the other, straight till over it
 	auto const side{(LocalRandom(0.0, 1.0) < 0.5) ? -1.0 : 1.0};
-	group.heading = turnedBy(leftSide(Crossing.forward) * side, LocalRandom(-Askew, Askew));
-	group.leader = Crossing.position - group.heading * Aside;
+	if (Aside > 0.0)
+	{
+		// across the track, from one side or the other, straight till over it
+		group.heading = turnedBy(leftSide(Crossing.forward) * side, LocalRandom(-Askew, Askew));
+		group.leader = Crossing.position - group.heading * Aside;
+		group.nextTurn = Now + Aside / Speed;
+	}
+	else
+	{
+		// along the track towards the train, a little to one side, straight till out of sight
+		group.heading = -Crossing.forward;
+		group.leader = Crossing.position + leftSide(group.heading) * (side * LocalRandom(Alongside0, Alongside1));
+		group.nextTurn = Now + Oldest;
+	}
 	group.leader.y = Crossing.position.y + LocalRandom(Height0, Height1);
 	group.speed = Speed;
-	group.nextTurn = Now + Aside / Speed;
 	group.born = Now;
 	auto const count{static_cast<int>(LocalRandom(Ravens0, std::max(Ravens0, static_cast<double>(Global.ravens_flocksize)) + 0.99))};
 	for (int index = 0; index < count; ++index)
@@ -328,7 +350,7 @@ void simulation::RavenFlocks::Spawn(animals::Place const &Crossing, double const
 		member.until = Now + LocalRandom(0.0, Glide1);
 		group.ravens.emplace_back(member);
 	}
-	WriteLog(std::format("Ravens put at {:.0f} {:.0f} {:.0f}, {} of them", group.leader.x, group.leader.y, group.leader.z, group.ravens.size()));
+	WriteLog(std::format("Ravens put at {:.0f} {:.0f} {:.0f}, {} of them{}", group.leader.x, group.leader.y, group.leader.z, group.ravens.size(), Aside > 0.0 ? "" : ", along the track"));
 	m_flocks.emplace_back(std::move(group));
 }
 
