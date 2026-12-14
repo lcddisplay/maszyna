@@ -11,6 +11,7 @@ http://mozilla.org/MPL/2.0/.
 
 #include <vector>
 #include <glm/glm.hpp>
+#include "world/animals.h"
 
 class TAnimModel;
 namespace scene
@@ -20,9 +21,9 @@ class basic_region;
 
 // ravens in the sky (Global.ravens, on unless eu07.ini turns it off), in the daytime and not in a heavy rain: loose flocks of
 // ravens (1 up to Global.ravens_maxflocks of them at once, of 2 up to Global.ravens_flocksize, the next one in up to
-// Global.ravens_interval seconds) fly over the trees and the buildings, 25-45 m over the track of the train, across its way
-// 150-400 m ahead of it, from 300-500 m aside, and out of sight past 600 m from the camera. nothing more: they don't care about
-// the train.
+// Global.ravens_interval seconds) fly over the trees and the buildings, 25-45 m over the track, across it ahead of the train
+// (over it while the front is still 150-300 m away), from 150-250 m aside, and out of sight past 600 m from the camera. nothing
+// more: they don't care about the train.
 // a raven beats its wings for a few seconds and glides for a few more (the model animals/kruk_lot, shader vat, vat_random -1: the
 // clips of the beats and of the glide); the game moves it and picks the clip. the model, its textures and the models of the
 // ravens are made once, when the ravens start, and kept: a flock takes them and gives them back. no ground is looked up while
@@ -65,8 +66,8 @@ class RavenFlocks
 	void Clear();
 	TAnimModel *Take();
 	void Give(TAnimModel *Model);
-	// a flock across the way of the train at Train (the plan), going Forward (level, of length 1)
-	void Spawn(glm::dvec3 const &Train, glm::dvec3 const &Forward, double Now);
+	// a flock across the track at Crossing (the plan), flying Speed metres a second from Aside metres aside
+	void Spawn(animals::Place const &Crossing, double Speed, double Aside, double Now);
 	// the beats or the glide of the raven changed when their time is up
 	static void Pace(Raven &Member, double Now);
 	// the flock moved on by Deltatime; true once it's out of sight

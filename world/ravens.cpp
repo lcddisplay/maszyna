@@ -46,15 +46,19 @@ constexpr double Beat0{3.0};
 constexpr double Beat1{6.0};
 constexpr double Glide0{4.0};
 constexpr double Glide1{10.0};
-// a flock: crosses the way of the train Ahead0-Ahead1 metres ahead of it, within Askew degrees of square to it, from
-// Start0-Start1 metres aside; Height0-Height1 metres over the track of the train; flies Speed0-Speed1 metres a second, turning
-// by up to Turnrate degrees a second, another turn every Turnevery0-Turnevery1 seconds; out of sight past Gone metres from the
-// camera (or after Oldest seconds). not before the camera is within Cameranear metres of the train
+// a flock: crosses the track ahead of the train (along it, through the curves and the switches as set), within Askew degrees
+// of square to it, from Start0-Start1 metres aside, when the front of the train is still Ahead0-Ahead1 metres from there (the
+// place no farther than Farthest metres ahead); Height0-Height1 metres over the track there; flies Speed0-Speed1 metres a
+// second, straight till over the track, then turning by up to Turnrate degrees a second, another turn every
+// Turnevery0-Turnevery1 seconds; out of sight past Gone metres from the camera (or after Oldest seconds). not before the camera
+// is within Cameranear metres of the train; with no track that far ahead the next try after Retry seconds
 constexpr double Ahead0{150.0};
-constexpr double Ahead1{400.0};
+constexpr double Ahead1{300.0};
+constexpr double Farthest{1500.0};
 constexpr double Askew{30.0};
-constexpr double Start0{300.0};
-constexpr double Start1{500.0};
+constexpr double Start0{150.0};
+constexpr double Start1{250.0};
+constexpr double Retry{5.0};
 constexpr double Height0{25.0};
 constexpr double Height1{45.0};
 constexpr double Speed0{11.0};
@@ -113,8 +117,9 @@ double frameAt(double const Frame, double const Time, double const Now)
 	return frame < 0.0 ? frame + Flight.frames : frame;
 }
 
-// the way the train goes (where the occupied cab looks when it stands), level
-glm::dvec3 trainHeading(TDynamicObject const &Vehicle)
+// the place on the track Distance metres ahead of the front of the train the way it goes (the occupied cab when it stands), or
+// nearer where the track ends before
+bool aheadOfTrain(TDynamicObject const &Vehicle, double const Distance, animals::Place &Place)
 {
 	auto const *mover{Vehicle.physics};
 	auto forward{mover->V() > 0.1};
@@ -122,10 +127,17 @@ glm::dvec3 trainHeading(TDynamicObject const &Vehicle)
 	{
 		forward = (mover->CabOccupied() >= 0);
 	}
-	auto const front{Vehicle.VectorFront() * (forward ? 1.0 : -1.0)};
-	glm::dvec3 const flat{front.x, 0.0, front.z};
-	auto const length{glm::length(flat)};
-	return length > 1e-6 ? flat / length : glm::dvec3{1.0, 0.0, 0.0};
+	auto const &axle{forward ? Vehicle.Axle0 : Vehicle.Axle1};
+	auto const direction{forward ? axle.GetDirection() : -axle.GetDirection()};
+	// nearer where the paths end before (a crossing of roads), down to Ahead0
+	for (auto distance{Distance}; distance >= Ahead0; distance *= 0.7)
+	{
+		if (animals::PathAhead(axle.GetTrack(), axle.GetTranslation(), direction, distance, Place))
+		{
+			return true;
+		}
+	}
+	return false;
 }
 
 // flocks in the sky at once, at most, and the next one this many seconds later
@@ -212,9 +224,21 @@ void simulation::RavenFlocks::Update(double const Deltatime)
 	auto const train{world_geometry::plan_point(vehicle->GetPosition())};
 	if ((now >= m_nextSpawn) && (m_flocks.size() < m_wanted) && ravenWeather() && (glm::length(camera - train) < Cameranear))
 	{
-		Spawn(train, trainHeading(*vehicle), now);
-		m_wanted = wantedFlocks();
-		m_nextSpawn = now + nextFlock();
+		// over the track when the front of the train is still Ahead0-Ahead1 metres from there
+		auto const speed{LocalRandom(Speed0, Speed1)};
+		auto const aside{LocalRandom(Start0, Start1)};
+		auto const distance{std::min(LocalRandom(Ahead0, Ahead1) + std::abs(vehicle->physics->V()) * aside / speed, Farthest)};
+		if (animals::Place crossing; aheadOfTrain(*vehicle, distance, crossing))
+		{
+			Spawn(crossing, speed, aside, now);
+			m_wanted = wantedFlocks();
+			m_nextSpawn = now + nextFlock();
+		}
+		else
+		{
+			WriteLog("Ravens not put: the end of the track or a crossing of roads ahead");
+			m_nextSpawn = now + Retry;
+		}
 	}
 	std::erase_if(m_flocks, [this, &camera, Deltatime, now](Flock &Group) {
 		if (false == Tend(Group, camera, Deltatime, now))
@@ -274,17 +298,16 @@ void simulation::RavenFlocks::Preload()
 	WriteLog(std::format("Ravens: the model and the textures of a raven read, {} ravens made", m_pool.size()));
 }
 
-void simulation::RavenFlocks::Spawn(glm::dvec3 const &Train, glm::dvec3 const &Forward, double const Now)
+void simulation::RavenFlocks::Spawn(animals::Place const &Crossing, double const Speed, double const Aside, double const Now)
 {
 	Flock group;
-	// across the way of the train ahead of it, from one side or the other
-	auto const crossing{Train + Forward * LocalRandom(Ahead0, Ahead1)};
+	// across the track, from one side or the other, straight till over it
 	auto const side{(LocalRandom(0.0, 1.0) < 0.5) ? -1.0 : 1.0};
-	group.heading = turnedBy(leftSide(Forward) * side, LocalRandom(-Askew, Askew));
-	group.leader = crossing - group.heading * LocalRandom(Start0, Start1);
-	group.leader.y = Train.y + LocalRandom(Height0, Height1);
-	group.speed = LocalRandom(Speed0, Speed1);
-	group.nextTurn = Now + LocalRandom(Turnevery0, Turnevery1);
+	group.heading = turnedBy(leftSide(Crossing.forward) * side, LocalRandom(-Askew, Askew));
+	group.leader = Crossing.position - group.heading * Aside;
+	group.leader.y = Crossing.position.y + LocalRandom(Height0, Height1);
+	group.speed = Speed;
+	group.nextTurn = Now + Aside / Speed;
 	group.born = Now;
 	auto const count{static_cast<int>(LocalRandom(Ravens0, std::max(Ravens0, static_cast<double>(Global.ravens_flocksize)) + 0.99))};
 	for (int index = 0; index < count; ++index)
