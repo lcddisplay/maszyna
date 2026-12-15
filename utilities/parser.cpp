@@ -10,6 +10,7 @@ http://mozilla.org/MPL/2.0/.
 #include "stdafx.h"
 #include "utilities/parser.h"
 #include "utilities/Logs.h"
+#include "utilities/crashdump_format.h"
 #include "utilities/utilities.h"
 
 #include "scene/scenenodegroups.h"
@@ -112,6 +113,11 @@ cParser::cParser(std::string const &Stream, buffertype const Type, std::string P
 	if (Type == buffertype::buffer_FILE)
 	{
 		mFile = Stream;
+		// the file being parsed (a scenery, a vehicle's .fiz, a .mmd...), for a crash report of the loading; the file it
+		// was included from comes back when this parser is done
+		mPreviousFileActivity = crashdump::ActivityText(crashdump::Activity::file);
+		mFileActivitySet = true;
+		crashdump::SetActivity(crashdump::Activity::file, Stream);
 	}
 	mName = mPath + mFile;
 	// reset pointers and attach proper type of buffer
@@ -221,6 +227,11 @@ cParser::~cParser()
 		// what the files still open did as they closed
 		replaySideEffects();
 	}
+	if (mFileActivitySet)
+	{
+		crashdump::SetActivity(crashdump::Activity::file, mPreviousFileActivity);
+	}
+
 	if (true == mIncFile)
 	{
 		// wrap up the node group holding content of processed file
@@ -625,6 +636,18 @@ void cParser::startIncludeFromParser(cParser& srcParser, bool ToLower, std::stri
 		}
 	}
 
+	auto includeparameters{readParameters(srcParser)};
+	if (mTapes)
+	{
+		if (auto tape{mTapes(includefile, includeparameters)}; tape != nullptr)
+		{
+			// the tape of the include recorded before stands in for the file, nothing of it goes into a tape being recorded
+			mIncludeTape = std::move(tape);
+			mIncludeParser = std::make_shared<cParser>(*mIncludeTape);
+			mIncludeParser->autoclear(m_autoclear);
+			return;
+		}
+	}
 	if (m_recorder != nullptr)
 	{
 		// an include of the outermost file: where the runs of the map and of the scenario part on the tape (world_logic_cache::split_tape)
@@ -632,7 +655,7 @@ void cParser::startIncludeFromParser(cParser& srcParser, bool ToLower, std::stri
 	}
 	auto const parentname{Name()};
 	mIncludeParser = std::make_shared<cParser>(
-		includefile, /*buffer_FILE*/ static_cast<buffertype>(/*buffer_FILE*/ 0), mPath, LoadTraction, readParameters(srcParser)
+		includefile, /*buffer_FILE*/ static_cast<buffertype>(/*buffer_FILE*/ 0), mPath, LoadTraction, std::move(includeparameters)
 	);
 	mIncludeParser->allowRandomIncludes = allowRandomIncludes;
 	mIncludeParser->autoclear(m_autoclear);
@@ -807,7 +830,7 @@ void cParser::startRecording(parser_tape::writer &Tape)
 
 void cParser::recordFile(std::string const &Name)
 {
-	if (m_recorder != nullptr)
+	if (m_recorder != nullptr && mIncludeTape == nullptr)
 	{
 		m_recorder->tape->file(Name);
 	}
@@ -836,9 +859,9 @@ void cParser::SkipUntil(std::string_view const Endmark)
 
 void cParser::recordToken(std::string const &Token)
 {
-	if (Token.empty())
+	if (Token.empty() || mIncludeTape != nullptr)
 	{
-		// the end of the data: the replay ends where the tape does
+		// the end of the data: the replay ends where the tape does. or a token of a tape replayed in place of an include
 		return;
 	}
 	m_recorder->tape->token(Token, fullName(), parser_state(*this));
@@ -900,6 +923,11 @@ std::string_view cParser::headerText(std::size_t const Words)
 		m_replay->pop();
 		return text;
 	}
+	if (mIncludeTape != nullptr)
+	{
+		// the text of the tape replayed in place of an include
+		return mIncludeParser->headerText(Words);
+	}
 	// the text up to the end of the given word
 	auto const text{remainingTextSource()};
 	constexpr std::string_view breaks{"\n\r\t ;"};
@@ -929,6 +957,7 @@ void cParser::readTokenSource(std::string &out, bool ToLower, const char *Break)
 			if (out.empty())
 			{
 				mIncludeParser = nullptr;
+				mIncludeTape = nullptr;
 				readTokenFromStream(out, ToLower, Break);
 			}
 		}
@@ -1184,6 +1213,24 @@ bool cParser::InLayerFile() const
 		return replayState().layer_file;
 	}
 	return mIncludeParser ? mIncludeParser->InLayerFile() : (false == mFile.empty() && false == mIncFile);
+}
+
+cParser::TemplateInstance cParser::RootTemplate()
+{
+	for (auto *parser{this}; parser != nullptr; parser = parser->mIncludeParser.get())
+	{
+		if (false == parser->mIncFile)
+		{
+			continue;
+		}
+		// a parser opened for the file is a new instance of it: the first time it's asked about, it gets the next number
+		if (parser->templateNumber == 0)
+		{
+			parser->templateNumber = ++templatesNumbered;
+		}
+		return {parser->templateNumber, parser->mFile};
+	}
+	return {};
 }
 
 std::string_view cParser::remainingText(std::vector<std::string const *> *Parameters) const
