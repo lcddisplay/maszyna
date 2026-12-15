@@ -378,7 +378,7 @@ snow_layer_s snCompose(vec2 uv, vec2 span, float pixelUV)
 // 1 + the list (0 the flakes, 1 .. SN_GRIDS the grids of the lumps) times 16 + the cell around the texel (0 .. 8: 1 - the column
 // offset + 3 * (1 - the row offset)), 0 after the last one (a layer cleared to zeros lists nothing). the glass lays only those at
 // its pixels, sharp from the atlas as when it laid all of the cells around itself, at a fraction of the cost
-const int SN_REFS = 6;    // the top ones, the listing stops when full (sixteen fit in the four uint; 8 if thick snow shows gaps)
+const int SN_REFS = 8;    // the top ones, the listing stops when full (sixteen fit in the four uint; 6 showed gaps in thick snow)
 // which of the sprites at a texel get listed does not hang on what lies over them (the cover of the sprites over it changes
 // as the snow grows, and the sprites under it would come and go): of the cells of a list touching the texel those of the lowest
 // rank, fixed per cell, so the texels side by side keep the same sprites
