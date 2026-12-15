@@ -68,7 +68,7 @@ class RavenFlocks
 	void Give(TAnimModel *Model);
 	// a flock across the track at Crossing (the plan), flying Speed metres a second from Aside metres aside; with Aside 0 along the
 	// track from there towards the train
-	void Spawn(animals::Place const &Crossing, double Speed, double Aside, double Now);
+	void Spawn(animals::Place const &Crossing, double Speed, double Aside, double Slant, double Now);
 	// the beats or the glide of the raven changed when their time is up
 	static void Pace(Raven &Member, double Now);
 	// the flock moved on by Deltatime; true once it's out of sight

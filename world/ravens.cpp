@@ -41,13 +41,16 @@ constexpr int Beating{0};
 constexpr int Gliding{1};
 constexpr double Beatframes{20.0};
 constexpr double Glidepose{4.16};
-// beating for Beat0-Beat1 seconds, gliding for Glide0-Glide1
-constexpr double Beat0{3.0};
-constexpr double Beat1{6.0};
-constexpr double Glide0{4.0};
-constexpr double Glide1{10.0};
-// a flock: crosses the track ahead of the train (along it, through the curves and the switches as set), within Askew degrees
-// of square to it, from Start0-Start1 metres aside, when the front of the train is still Ahead0-Ahead1 metres from there (the
+// beating for Beat0-Beat1 seconds, gliding for Glide0-Glide1 (ravens mostly row with their wings, a short glide between)
+constexpr double Beat0{6.0};
+constexpr double Beat1{12.0};
+constexpr double Glide0{1.5};
+constexpr double Glide1{3.5};
+// the share of the ravens of a new flock beating at first
+constexpr double Beatingshare{0.8};
+// a flock: crosses the track ahead of the train (along it, through the curves and the switches as set): mostly slantwise, going
+// away from the train at Slant0-Slant1 degrees off square to the track (Squarechance of the flocks within Askew degrees of
+// square instead), from Start0-Start1 metres aside, when the front of the train is still Ahead0-Ahead1 metres from there (the
 // place no farther than Farthest metres ahead); Height0-Height1 metres over the track there; flies Speed0-Speed1 metres a
 // second, straight till over the track, then turning by up to Turnrate degrees a second, another turn every
 // Turnevery0-Turnevery1 seconds; out of sight past Gone metres from the camera (or after Oldest seconds). not before the camera
@@ -55,7 +58,10 @@ constexpr double Glide1{10.0};
 constexpr double Ahead0{150.0};
 constexpr double Ahead1{300.0};
 constexpr double Farthest{1500.0};
-constexpr double Askew{30.0};
+constexpr double Askew{20.0};
+constexpr double Squarechance{0.25};
+constexpr double Slant0{35.0};
+constexpr double Slant1{60.0};
 constexpr double Start0{150.0};
 constexpr double Start1{250.0};
 constexpr double Retry{5.0};
@@ -80,10 +86,10 @@ constexpr double Cameranear{500.0};
 constexpr double Rollrate{1.2};
 // ravens in a flock (Ravens0 up to Global.ravens_flocksize), and their places in it: across, up and down, behind the leader,
 // metres; weaving Wobble metres about it
-constexpr double Ravens0{2.0};
-constexpr double Spread{12.0};
+constexpr double Ravens0{5.0};
+constexpr double Spread{15.0};
 constexpr double Spreadup{4.0};
-constexpr double Behind{25.0};
+constexpr double Behind{30.0};
 constexpr double Wobble{1.5};
 // flocks in the sky at once: 1 up to Global.ravens_maxflocks; the next one after Next0 (or less) up to Global.ravens_interval
 // seconds, the first one First0-First1 seconds after the start
@@ -235,14 +241,20 @@ void simulation::RavenFlocks::Update(double const Deltatime)
 		auto const speed{LocalRandom(Speed0, Speed1)};
 		auto const aside{LocalRandom(Start0, Start1)};
 		auto const along{LocalRandom(0.0, 1.0) < Alongchance};
-		auto distance{std::min(LocalRandom(Ahead0, Ahead1) + std::abs(vehicle->physics->V()) * aside / speed, Farthest)};
+		// off square to the track, degrees: towards the way the train goes, so that the flock goes away from it
+		auto const slant{(LocalRandom(0.0, 1.0) < Squarechance) ? LocalRandom(-Askew, Askew) : LocalRandom(Slant0, Slant1)};
+		auto const away{std::sin(slant * std::numbers::pi / 180.0)};
+		// the train comes at the place over the track at its speed less the part of the flock's going along the track; the flock
+		// starts aside * away metres nearer the train than that place
+		auto const closing{std::max(1.0, std::abs(vehicle->physics->V()) - speed * away)};
+		auto distance{std::min(LocalRandom(Ahead0, Ahead1) + closing * aside / speed + std::max(0.0, aside * away), Farthest)};
 		if (along)
 		{
 			distance = LocalRandom(Along0, Along1);
 		}
 		if (animals::Place crossing; aheadOfTrain(*vehicle, distance, crossing))
 		{
-			Spawn(crossing, speed, along ? 0.0 : aside, now);
+			Spawn(crossing, speed, along ? 0.0 : aside, slant, now);
 			m_wanted = wantedFlocks();
 			m_nextSpawn = now + nextFlock();
 		}
@@ -310,14 +322,16 @@ void simulation::RavenFlocks::Preload()
 	WriteLog(std::format("Ravens: the model and the textures of a raven read, {} ravens made", m_pool.size()));
 }
 
-void simulation::RavenFlocks::Spawn(animals::Place const &Crossing, double const Speed, double const Aside, double const Now)
+void simulation::RavenFlocks::Spawn(animals::Place const &Crossing, double const Speed, double const Aside, double const Slant, double const Now)
 {
 	Flock group;
 	auto const side{(LocalRandom(0.0, 1.0) < 0.5) ? -1.0 : 1.0};
 	if (Aside > 0.0)
 	{
-		// across the track, from one side or the other, straight till over it
-		group.heading = turnedBy(leftSide(Crossing.forward) * side, LocalRandom(-Askew, Askew));
+		// across the track, from one side or the other, slantwise away from the train (Slant degrees off square towards the way
+		// it goes), straight till over it
+		auto const slant{Slant * std::numbers::pi / 180.0};
+		group.heading = glm::normalize(leftSide(Crossing.forward) * (side * std::cos(slant)) + Crossing.forward * std::sin(slant));
 		group.leader = Crossing.position - group.heading * Aside;
 		group.nextTurn = Now + Aside / Speed;
 	}
@@ -344,10 +358,10 @@ void simulation::RavenFlocks::Spawn(animals::Place const &Crossing, double const
 		member.offset = (index == 0) ? glm::dvec3{0.0} : glm::dvec3{LocalRandom(-Spread, Spread), LocalRandom(-Spreadup, Spreadup), LocalRandom(3.0, Behind)};
 		member.wobbleRate = LocalRandom(0.05, 0.15);
 		member.wobblePhase = LocalRandom(0.0, 2.0 * std::numbers::pi);
-		member.clip = (LocalRandom(0.0, 1.0) < 0.5) ? Beating : Gliding;
+		member.clip = (LocalRandom(0.0, 1.0) < Beatingshare) ? Beating : Gliding;
 		member.frame = LocalRandom(0.0, Flight.frames);
 		member.time = Now;
-		member.until = Now + LocalRandom(0.0, Glide1);
+		member.until = Now + LocalRandom(0.0, (member.clip == Beating) ? Beat1 : Glide1);
 		group.ravens.emplace_back(member);
 	}
 	WriteLog(std::format("Ravens put at {:.0f} {:.0f} {:.0f}, {} of them{}", group.leader.x, group.leader.y, group.leader.z, group.ravens.size(), Aside > 0.0 ? "" : ", along the track"));
