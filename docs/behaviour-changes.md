@@ -510,6 +510,15 @@ existing data.
   In the physics the difference is in the 5th significant digit (the doors) or further. Notices: nobody by eye; anyone
   comparing physics logs or the results of scenario tests digit by digit with those of an older build. Needs: nothing.
 
+- **Every other deer is a herd of five wild boars** (#890). With the deer on (`deer yes`, the default since #573), each
+  time an animal is put ahead of the train it is, at random half the time, a herd of wild boars rooting on the track
+  instead of a deer. Frightened by the horn or the train coming near (the same `deer.*` keys), they gallop away along the
+  track ahead of the train and veer off it to the side with ground to run over, then root again where they stopped. Like
+  the deer, they are not part of the scenery (not saved, not edited). Notices: players, without changing anything;
+  `deer no` turns off the boars with the deer. The log has `Wild boars put at ...` and `Wild boars not put at ...: <reason>`
+  lines next to those of the deer. Needs: the models `models/animals/dzik_ryje`, `dzik_zryw`, `dzik_start`, `dzik_galop`,
+  `dzik_stop` with their `.mat` and VAT textures (in the SVN); without them only deer are put, quietly.
+
 ## Sound
 
 - **The rails sing as a train comes and passes** (#584, #655, #661, #685, #786), on by default. A listener
@@ -540,6 +549,22 @@ existing data.
   every light set with any lamp on lit from the left, the upper and the right position. Now a set with only the upper
   headlight (shunting signals, for example), or with one side lit, lights only from those lamps. Notices: players at
   night, as darker track sides beside such vehicles. Sets with all three headlights on look as before. Needs: nothing.
+
+- **Flocks of sparrows at the tracks** (#891, new, on by default). In the daytime and not in a heavy rain, the horn
+  flushes a flock off the wires of the catenary ahead (`sparrows.flushchance`, default 0.35 at each sounding), and every
+  `sparrows.crossinterval` metres (default 3000) the train may meet a flock flying across the track ahead
+  (`sparrows.crosschance`, default 0.3). `sparrows no` turns them off. Like the deer, they are not part of the scenery.
+  The height of a flock is taken from the rails only, so in a cutting or beside a hillside the birds can fly through
+  the ground. Notices: players, without changing anything; the log has `Sparrows ...` lines. Needs: the model
+  `models/animals/wrobel_lot` with its `.mat` and VAT textures (in the SVN); without it there are no sparrows, with one
+  line in the log.
+- **Ravens in the sky** (#892, new, on by default). In the daytime and not in a heavy rain, loose flocks of ravens fly
+  across the track ahead of the train, mostly slantwise and away from it, now and then along it towards the train:
+  up to `ravens.maxflocks` flocks at once (default 4), up to `ravens.flocksize` ravens in one (default 12), the next one
+  within `ravens.interval` seconds (default 20). `ravens no` turns them off. Like the deer, they are not part of the
+  scenery. Notices: players, without changing anything; the log has the first flock of a scenery (`Ravens put at ...`).
+  Needs: the model `models/animals/kruk_lot` with its `.mat` and VAT textures (in the SVN); without it there are no
+  ravens, with one line in the log.
 
 ## Editor
 

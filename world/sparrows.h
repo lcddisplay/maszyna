@@ -13,6 +13,7 @@ http://mozilla.org/MPL/2.0/.
 #include <deque>
 #include <vector>
 #include <glm/glm.hpp>
+#include "world/animals.h"
 
 class TAnimModel;
 class TDynamicObject;
@@ -71,6 +72,7 @@ class SparrowFlocks
 		double frame{0.0}; // of the clip at the time time
 		double time{0.0};
 		double roll{0.0}; // banking into the turn, degrees
+		double placed{0.0}; // the time of the simulation it was placed at last
 		double lateral{0.0}; // its sideways acceleration, m/s^2
 		glm::dvec3 jitter{0.0}; // its own darting about, m/s^2, changed at nextJitter
 		double nextJitter{0.0};
@@ -99,8 +101,6 @@ class SparrowFlocks
 	void Preload();
 	void Clear();
 	// a model of a bird made before, nullptr when all are flying; given back out of the scenery
-	TAnimModel *Take();
-	void Give(TAnimModel *Model);
 	// a flock flushed off the wires of the catenary ahead of the train; false where there are none
 	bool Flush(TDynamicObject const &Vehicle);
 	// a flock across the track ahead of the train; false where the path ahead isn't plain
@@ -118,7 +118,7 @@ class SparrowFlocks
 	bool Tend(Flock &Group, glm::dvec3 const &Train, double Deltatime, double Now);
 
 	std::vector<Flock> m_flocks;
-	std::vector<TAnimModel *> m_pool; // the models of the birds made and not flying, out of the scenery
+	animals::Pool m_pool; // the models of the birds made and not flying, out of the scenery
 	double m_travelled{0.0}; // by the train since the last crossing, metres
 	bool m_horn{false}; // the horn sounded in the frame before
 	bool m_preloaded{false};
