@@ -828,6 +828,28 @@ constexpr std::array<vat_clip const *, 8> Animals{&Grazing, &Startle, &Flight, &
 
 simulation::deer_herd simulation::Deer;
 
+bool animals::PathAhead(TTrack *Track, double const Offset, double const Direction, double const Distance, Place &Result)
+{
+	path_place place;
+	if (false == path_ahead(Track, Offset, Direction, Distance, place, true))
+	{
+		return false;
+	}
+	Result.position = place.position;
+	Result.forward = place.forward;
+	return true;
+}
+
+float animals::VatTurn(glm::dvec3 const &Heading, Clip const &Animation, int const Index, double const Frame, double const Time)
+{
+	return vat_turn(Heading, vat_clip{Animation.model, Animation.fps, Animation.frames, Animation.clips}, Index, Frame, Time);
+}
+
+TAnimModel *animals::MakeModel(Clip const &Animation, glm::dvec3 const &Position, float const Turn, float const Pitch, bool const Moving)
+{
+	return make_deer(vat_clip{Animation.model, Animation.fps, Animation.frames, Animation.clips}, Position, Turn, Pitch, Moving);
+}
+
 void simulation::deer_herd::update(double const Deltatime)
 {
 	if (m_region != simulation::Region)

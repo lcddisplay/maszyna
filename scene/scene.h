@@ -112,6 +112,11 @@ struct scratch_data {
         bool terrainBlocks{ false };
         // world.terrain.heights: with terrainBlocks, the height layer is made of the terrain while the tape is recorded
         bool terrain_heights{ false };
+        // world.terrain.prefabs: with terrainBlocks, while the tape is recorded, the shapes of template instances are noted as they're
+        // placed, for the prefabs of the cache of the shapes (scene/prefabblocks.h)
+        bool prefabs{ false };
+        // with prefabs, the shape being put in the region comes from a template instance
+        bool templateShape{ false };
         // the scenario has a usable binary terrain file of its own, which the load without world.terrain would read
         bool terrainClassic{ false };
         // world.terrain gave way to an included SBT file, and the load went on as without the key (include_binary_terrain())
@@ -884,10 +889,12 @@ public:
     // where the cache of the shapes wasn't written and read back, or a write to the spill failed. nothing without a spill
     void
         RestoreSpilledShapes();
+    // what became of the height layer StoreHeights() writes: written, nothing to write (no terrain), or it couldn't be written
+    enum class HeightsStored { written, nothing, failed };
     // world.terrain: writes the height layer of the shapes of the terrain files and of the heightmap terrain into its cache file
     // (scene/heightlayer.h), while the sections hold their shapes, or of the terrain of the spill StoreShapes() wrote (SpillShapes()).
-    // nothing is written when there's neither. returns: whether it was written
-    bool
+    // nothing is written when there's neither
+    HeightsStored
         StoreHeights( std::string const &Filename, std::uint64_t Engine, std::uint64_t Source, height_layer::Heightmap const &Terrain );
     // world.terrain: the sections of the cache of the shapes, made where the region has none, take the radii of their areas from it
     // and get their shapes from their blocks when their geometry is made
@@ -962,6 +969,8 @@ public:
     bool storesGround { false }; // see StoresGround()
     std::unique_ptr<shape_spill::Spill> shapeSpill; // see SpillShapes()
     std::unique_ptr<shape_spill::TerrainSpill> terrainSpill; // see SpillShapes()
+    // world.terrain.prefabs: the geometries of the shapes of template instances placed while the tape is recorded, for StoreShapes()
+    prefab_blocks::Library prefabLibrary;
     // the way the vehicle RouteAhead() was asked for last moves
     route_prefetch::Heading<TDynamicObject> routeHeading;
 
