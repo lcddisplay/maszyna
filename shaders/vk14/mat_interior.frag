@@ -14,11 +14,10 @@ layout(location = 6) in vec3 TangentFragPos;
 #pragma param(specular, 1, 1, 1, specular)
 #pragma param(reflection, 1, 2, 1, zero)
 #pragma param(glossiness, 1, 3, 1, glossiness)
-// rooms side by side in the texture (0: one), the depth of a room in widths of the window (0: 1.11, the rooms 3.6 m wide and
-// 4 m deep), the share of the rooms with the light off at night (0: none)
+// rooms side by side in the texture (0: one), the share of the rooms with the light off at night (0: none)
 #pragma param(rooms, 2, 0, 1, zero)
-#pragma param(depth, 2, 1, 1, zero)
 #pragma param(unlit, 2, 2, 1, zero)
+
 
 #pragma texture(diffuse, 0, sRGB_A)
 layout(set = MATERIAL_SET, binding = MATERIAL_TEXTURE_FIRST + 0) uniform sampler2D diffuse;
@@ -37,9 +36,14 @@ layout(location = 1) out vec4 out_motion;
 
 // a room behind the glass (interior mapping). each window (a square of 0..1 of the texture coordinates; a face with them running
 // on, as 0..4, is that many windows side by side) looks into a box: the walls at its sides, the floor, the ceiling and the back
-// wall. the texture holds a picture of each room taken from the middle of the window, as far in front of it as the room is deep,
-// so the window fills the picture and the back wall half of it: a point of the box is where the picture shows it, scaled by
-// 1 / (1 + its depth). one look into the texture, as a plain surface takes
+// wall. the texture holds a picture of each room taken from the middle of its front wall, as far in front of it as the room is
+// deep, so the front wall fills the picture and the back wall half of it: a point of the box is where the picture shows it,
+// scaled by 1 / (1 + its depth). the window is a part of the front wall as large as it is in metres, in the middle of it, its
+// bottom at the sill (a window taller than 1.8 m, a door, on the floor): a small window shows a part of the room, at the size
+// it has. one look into the texture, as a plain surface takes
+
+// the box of the rooms of the pictures, metres: width, height, depth, and the sill of a window above the floor
+const vec4 interior_box = vec4(3.6, 2.7, 4.0, 0.9);
 
 float interior_hash(vec3 p)
 {
@@ -65,12 +69,19 @@ void main()
 	vec3 place = camera_hi.xyz + camera_lo.xyz + mat3(inv_view) * middle;
 	float pick = interior_hash(floor(place * 2.0) + vec3(window, 0.0));
 	float rooms = max(param[2].x, 1.0);
-	float depth = (param[2].y > 0.0) ? param[2].y : 1.11;
+	vec4 box = interior_box;
+	float height = max(length(perunit[1]), 1e-4);
 
-	// the ray from the eye through the glass, in the box: x and y -1..1 across the window, z 0..1 from the glass to the back wall
+	// the window in the front wall of the room, 0..1 across it
+	vec2 size = min(vec2(width, height) / box.xy, vec2(1.0));
+	float sill = (height > 1.8) ? 0.0 : min(box.w, box.y - height) / box.y;
+	vec2 front = vec2(0.5 + (local.x - 0.5) * size.x, max(sill, 0.0) + local.y * size.y);
+
+	// the ray from the eye through the glass, in the box: x and y -1..1 across the front wall, z 0..1 from it to the back wall
 	vec3 ray = normalize(TangentFragPos);
-	vec3 dir = vec3(2.0 * (permetre * ray.xy), max(-ray.z, 1e-4) / (depth * width));
-	vec3 start = vec3(local * 2.0 - 1.0, 0.0);
+	vec2 across = permetre * ray.xy;
+	vec3 dir = vec3(2.0 * across * vec2(width, height) / box.xy, max(-ray.z, 1e-4) / box.z);
+	vec3 start = vec3(front * 2.0 - 1.0, 0.0);
 	dir.xy = mix(dir.xy, vec2(1e-6), lessThan(abs(dir.xy), vec2(1e-6)));
 	vec2 sides = (sign(dir.xy) - start.xy) / dir.xy;
 	float t = min(min(sides.x, sides.y), 1.0 / dir.z);
