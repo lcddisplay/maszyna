@@ -98,8 +98,14 @@ void main()
 
 	vec3 fragcolor = ambient;
 	vec3 fragnormal = normalize(f_normal);
+	// the glass in front of the room: a smooth dielectric layer (F0 0.04) reflecting the sky, the surroundings and the scene,
+	// little of it straight on and most of it at a grazing angle. reflection: (0..1) is how much of the surroundings it shows,
+	// glossiness: how sharp the glints of the sun and the lamps are; 0 reflection keeps the room as it was
 	float reflectivity = param[1].z;
-	fragcolor = apply_lights(fragcolor, fragnormal, tex_color.rgb, reflectivity, 0.0, shadow_tone);
+	float specularity = (reflectivity > 0.0) ? 0.5 : 0.0;
+	if (reflectivity > 0.0)
+		legacy_gloss();
+	fragcolor = apply_lights(fragcolor, fragnormal, tex_color.rgb, reflectivity, specularity, shadow_tone);
 
 	vec4 color = vec4(apply_fog(fragcolor), alpha_mult);
 	if (POSTFX_ENABLED)
