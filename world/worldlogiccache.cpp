@@ -35,6 +35,7 @@ http://mozilla.org/MPL/2.0/.
 #include <unordered_map>
 
 #include "scene/regionfile.h"
+#include "utilities/Logs.h"
 #include "utilities/mappedfile.h"
 #include "utilities/utilities.h"
 
@@ -773,6 +774,10 @@ std::uint64_t source_hash(std::vector<std::string> const &Files, std::vector<fil
 	hash = mix(hash, Settings.binary_terrain ? 1 : 0);
 	hash = mix(hash, Settings.file_binary_terrain ? 1 : 0);
 	hash = mix(hash, Settings.planet ? 1 : 0);
+	// mixed in only on the planet, so that the caches of the plane stay current; those of the planet made before its place was a part
+	// of the key, all at latitude 0, longitude 0, are made anew
+	if (Settings.planet && false == Settings.planetPlacement.empty())
+		hash = mix(fnv1a(Settings.planetPlacement, hash), Settings.planetPlacement.size());
 	// mixed in only when on, so that the caches made without it stay current
 	if (Settings.terrain)
 		hash = mix(hash, 1);
@@ -808,18 +813,34 @@ std::uint64_t include_key(std::string_view const File, std::vector<std::string> 
 	return hash | 1u;
 }
 
-std::string sources_current(std::vector<std::string> const &Files, std::vector<file_stamp> const &Stamps, load_settings const &Settings, std::uint64_t const Source) {
+namespace {
+
+// whether the file isn't there at all: not one that is there and can't be read (access denied, a directory, a share gone)
+bool not_found(std::string const &Name) {
+	std::error_code error;
+	return std::filesystem::status(source_path(Name), error).type() == std::filesystem::file_type::not_found;
+}
+
+} // namespace
+
+std::string sources_current(std::vector<std::string> const &Files, std::vector<file_stamp> const &Stamps, load_settings const &Settings, std::uint64_t const Source, bool const AbsentStamped) {
 	if (Stamps.size() != Files.size())
 		return "the files have no stamps";
 	if (Source != source_hash(Files, Stamps, Settings))
 		return "the sources or the settings changed";
 	std::string reason;
-	for (std::size_t index = 0; index < Files.size(); ++index)
-		if (!stamp_current(Files[index], Stamps[index])) {
-			reason = std::format("the file \"{}\" changed", Files[index]);
-			break;
+	std::size_t absent{0};
+	for (std::size_t index = 0; index < Files.size() && reason.empty(); ++index) {
+		if (AbsentStamped && false == Files[index].empty() && not_found(Files[index])) {
+			++absent;
+			continue;
 		}
+		if (!stamp_current(Files[index], Stamps[index]))
+			reason = std::format("the file \"{}\" changed", Files[index]);
+	}
 	save_stamp_memo();
+	if (reason.empty() && absent > 0)
+		WriteLog(std::format("World format: {} of the {} source files of the cache aren't there, the cache stands for them (world.binary.standalone)", absent, Files.size()));
 	return reason;
 }
 
@@ -1990,7 +2011,8 @@ std::string read_earlier(std::string const &Filename, std::string const &Scenery
 	return {};
 }
 
-std::string read_split(std::string const &Filename, std::string const &Sceneryfolder, std::uint64_t const Engine, load_settings const &Settings, std::vector<segment> &Segments, statement_table &Statements) {
+std::string read_split(std::string const &Filename, std::string const &Sceneryfolder, std::uint64_t const Engine, load_settings const &Settings, std::vector<segment> &Segments, statement_table &Statements,
+                       bool const AbsentStamped) {
 	std::map<std::uint32_t, std::string> blocks{{files_tag, {}}, {stamps_tag, {}}, {segments_tag, {}}, {tape_tag, {}}, {statements_tag, {}}};
 	std::uint64_t source{0};
 	if (auto const error{read_blocks(Filename, Engine, blocks, source)}; !error.empty())
@@ -1998,7 +2020,7 @@ std::string read_split(std::string const &Filename, std::string const &Sceneryfo
 	if (blocks[segments_tag].empty())
 		return "not a split cache";
 	auto const files{file_names(blocks[files_tag])};
-	if (auto const reason{sources_current(files, decode_stamps(blocks[stamps_tag]), Settings, source)}; !reason.empty())
+	if (auto const reason{sources_current(files, decode_stamps(blocks[stamps_tag]), Settings, source, AbsentStamped)}; !reason.empty())
 		return reason;
 	statement_table table;
 	if (!decode_statements(blocks[statements_tag], table))

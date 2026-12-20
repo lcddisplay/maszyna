@@ -12,17 +12,18 @@ namespace gfx
 
 // The insects on the glasses of the vehicle of the wipers (mat_bugs_windscreen) and the memory of its blades, for both renderers.
 // The glasses of the occupied cab ahead of the camera along the vehicle meet the insects only while it goes forward, those behind
-// it only while it goes back (gl::meet_insects()), which holds for a cab at each end as for one cab off the middle with windows
+// it only while it goes back (gl::MeetInsects()), which holds for a cab at each end as for one cab off the middle with windows
 // both ways (SP32, SM42). Each cab keeps the memory of its own blades: going to the other cab and back finds the glass as its
 // blades left it, and the blades of the cab gone to don't wipe what the other one had
 class GlassInsects
 {
   public:
-	// the cab of a vehicle the glasses are seen from: the one it's driven from (ActiveCab()), else the one its crew is in
-	// (OccupiedCab()); 1 the front, -1 the rear, 0 none
+	// the cab of a vehicle the glasses are seen from: the one its crew is in (OccupiedCab()), whose model is drawn, else the one
+	// it's driven from (ActiveCab()); a vehicle without the automatic activation keeps the cab left active; 1 the front, -1 the
+	// rear, 0 none
 	static int Cab(int const Active, int const Occupied)
 	{
-		return (Active != 0) ? Active : Occupied;
+		return (Occupied != 0) ? Occupied : Active;
 	}
 
 	// another vehicle of the wipers, or none: the blades and the insects are forgotten
@@ -40,7 +41,7 @@ class GlassInsects
 	{
 		if (Insects)
 		{
-			gl::meet_insects(m_bugs, Speed, Step);
+			gl::MeetInsects(m_bugs, Speed, Step);
 			return;
 		}
 		if (std::ranges::max(m_bugs) > 0.0)
@@ -59,6 +60,13 @@ class GlassInsects
 		Scene.bugs_axis = glm::vec4{glm::vec3{Front}, 0.f};
 		Scene.bugs_ends = glm::vec4{static_cast<float>(m_bugs[0]), static_cast<float>(m_bugs[1]), 0.f, 0.f};
 		Scene.rain_wind.w = static_cast<float>(m_bugs[0] + m_bugs[1]);
+	}
+
+	// the insects of a frame (Meet()) and the counts for the glasses (Publish())
+	void Frame(gl::scene_ubs &Scene, bool const Insects, double const Speed, glm::dvec3 const &Front, double const Step)
+	{
+		Meet(Scene, Insects, Speed, Step);
+		Publish(Scene, Front);
 	}
 
 	// the blades of the vehicle for the glasses of this frame (gl::wiper_blades), Positions (dWiperPos) and Directions

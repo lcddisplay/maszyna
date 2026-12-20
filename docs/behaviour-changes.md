@@ -138,6 +138,15 @@ existing data.
   same from Lua) was also copied into the vehicle's command slot, where it overwrote a command still waiting there (a
   `Load=`/`UnLoad=` being worked off at a stop) and was run by the driver a second time. Notices: sceneries that send
   `SetSignal` to a train standing at a stop; the map's own `SetSignal` is not affected. Needs: nothing.
+- **Road vehicles of the AI keep their distance to the one ahead** (#963). The rules of the AI made for trains let a car go
+  at 40 km/h within 100 m of a slower one and brake from 50 m short of it whatever the speeds, and the driver of a car
+  standing behind one that set off looked around once in 2 s: cars ran into the ones ahead, which the road collisions of
+  #688 make wrecks of. Now a road vehicle keeps a gap of 2 m plus 1.5 s at the speed of the one ahead, comes down to that
+  speed braking at about 2 m/s², brakes harder, up to 6 m/s², as it reaches the gap it keeps or to miss the one ahead,
+  goes a little slower than the one ahead inside that gap to open it again, and looks around every 0.1 s within 50 m
+  of it while either moves. Rail vehicles are not affected. Notices: road traffic of every scenery keeps longer gaps and
+  queues differently, with or without `physics.collisions.road`; on the Tomaszewo traffic scenery the rear-ends of a
+  6000 s run went from 9 to none. Needs: nothing.
 
 ## Cab controls
 
@@ -298,6 +307,13 @@ existing data.
   km/h`) and nothing acts; `crashdamage no` and the debug mode leave only the log lines too. At the start the log says
   how many crossings the zones were made for (`road collisions: the crossing zones of ...`). Needs: nothing;
   `physics.collisions.road no` or `physics.collisions old` bring back the earlier behaviour.
+- **Cars of the AI wait short of a level crossing while a train is on it or comes** (#964, `physics.collisions.road.yield`,
+  default `yes`): with the road collisions acting (`physics.collisions new` and `physics.collisions.road yes`), a road
+  vehicle of the AI stops 2.5 m short of the room of the rails while a rail vehicle is on the crossing or would come to it
+  within 30 s, looked for 1.5 km along the rails to each side, also where the road of an older scenery tells it nothing of
+  the trains. One too near to stop (it would need more than 6 m/s²) goes on over it. Before, the traffic drove on under
+  the trains, which the road collisions make wrecks of. Notices: cars queue at the crossings before the trains; with
+  `monitor` they drive on as before. Needs: nothing; `physics.collisions.road.yield no` brings back the earlier behaviour.
 - **A switch run through from its frog end is told and kept** (#587): `switch <name> run through by <vehicle> at
   <v> km/h` in the log with any `physics.derailment`, the switch keeps it for the rest of the run (and in snapshots),
   and a scenery that declares the memory cell and event `__simulation.runthrough` is told. With `physics.derailment new`
@@ -388,6 +404,12 @@ existing data.
   `modelstreaming.budget`. The log gets `Shape cache: the shapes of the sections are made and let go of by the geometry
   streamer (world.streaming)`. Notices: memory and frame times on large sceneries; a section appearing late after a
   jump of the camera. Needs: nothing; `world.streaming no` behaves as before.
+- **`world.binary.standalone yes`** (off by default; with `world.binary`): a source file of the logic cache of a scenario that
+  isn't there counts as stamped, as the cache is its only source, so a scenery whose map files (`.scm`, `.inc`) are gone loads
+  from its logic cache; a file that is there, even one that can't be read, still has to match its stamp, and the engine and the
+  settings still have to match (#958). The log gets `World format: N of the M source files of the cache aren't there, the cache
+  stands for them (world.binary.standalone)`. Needs: nothing; `world.binary.standalone no` behaves as before, a missing file
+  making the cache out of date.
 - **`world.binary` is on by default** (#735; `world.binary no` brings the old loading back): the logic of a scenery
   is kept in a cache file next to it, `<scenery>.logic.eu07` (the parts of the maps it shares with other scenarios in
   `logic/` beside it), and read back from it while its sources are unchanged. Notices:
@@ -563,19 +585,33 @@ existing data.
   the vehicle made the load coefficient of the distributor divide by 0: the brake never applied. Such a valve now
   weighs nothing and gives the whole of `MaxBP`. Notices: drivers of vehicles with such a `.fiz`, which brake now.
   Needs: nothing; other values give the same coefficient as before.
+- **`world.planet`: a scenery goes to its place on the planet, the sun of the planet is that of the place** (#981).
+  Before, every scenery went onto the fictional planet with its zero at latitude 0, longitude 0, so the sky over the
+  camera (`sky.cameraplace`) was that of the equator: days of 12 hours all year, a high sun, local time about 1 h 16 min
+  off. Now the `//$g` line of the main `.scn` (only that file, not its includes) decides: `PUWG1992 <E> <N>` puts the
+  zero of the scenery at its real latitude and longitude, turned so that its north lies along the north of the grid,
+  with the lengths of the file kept; `EU07-424` puts the fictional grid around 52° N 19° E (its point of 500/500 km
+  there), so its sceneries still join each other; a scenery with no line, or with a system the game doesn't know,
+  goes to 52° N 19° E, so its sun is the one of the plane (19° E 52° N). The log says which placement was used
+  (`world.planet: the scenery goes onto the fictional planet ... by its //$g ... line` or `with no georeference`).
+  Notices: players with `world.planet` on: the sun, the moon and the length of the day. The logic caches and the
+  world source packages made on the planet before are not read and are made again once, on the first load (the
+  place on the planet, or `world.planet.ecef` and the body, is now a part of their key; those of the plane are untouched).
+  `world.planet.ecef` places the scenery as it did.
+  Needs: nothing.
 
 ## Sound
 
-- **The rails sing as a train comes and passes** (#584, #655, #661, #685, #786), on by default. A listener
-  by the track hears the rail next to them ring with the trains coming or going along it, from up to 1500 m, and the wheels
-  of a near train, heard from where they are, with the pitch dropping as they pass (the Doppler effect of `sound.doppler`).
-  A camera moving with a train hears its wheels steadily, as a listener riding along would. In a closed cab it loses 20 dB,
-  as measured cab levels say a cab takes, and the cab's own train is heard through it; before #786 the own train wasn't
-  heard and the others came from a point at the listener. The volume follows CNOSSOS-EU (Directive (EU) 2015/996): it
-  rises with the speed about as 30 lg(v), every axle of the train adds to it, and a heavier axle is a little quieter; no
-  sound up to 50 km/h. See `docs/rail-singing.md`. Notices: everyone, on every scenery, from 50 km/h. Needs: nothing; the
-  sound is made in code. `sound.railsinging no` turns it off and the simulator sounds as before it; the other
-  `sound.railsinging.*` keys set its volume, range and losses.
+- **The rails sing as a train comes** (#584, #655, #661, #685, #786 and the change that took it away from the train), on
+  by default. A listener by the track hears the rail next to them ring with the trains coming or going along it, a heavy or
+  fast train from about 2 km on a welded rail, much nearer on a jointed one. Near the train the singing is lost in its
+  noise: from 60 m it fades, from 20 m it's silent, and beside or under a train, or in its cab, it isn't heard. A listener
+  moving along the rail hears it higher towards the train it comes from and lower away from it (the Doppler effect of
+  `sound.doppler`). In a closed cab it loses 20 dB, as measured cab levels say a cab takes. The volume follows CNOSSOS-EU
+  (Directive (EU) 2015/996): it rises with the speed about as 30 lg(v), every axle of the train adds to it, and a heavier
+  axle is a little quieter; no sound up to 50 km/h. See `docs/rail-singing.md`. Notices: everyone, on every scenery, from
+  50 km/h. Needs: nothing; the sound is made in code. `sound.railsinging no` turns it off and the simulator sounds as before
+  it; the keys `sound.railsinging.volume`, `.range`, `.full`, `.decay` and `.nearboost` are read and do nothing.
 
 ## Rendering
 
@@ -627,8 +663,8 @@ existing data.
   cosine of the angle): the windscreens as before, a slanted glass less, a side window nearly parallel to the way none (before they
   all got as many as the windscreens, and the windscreen of the rear cab got new ones while the train went back). Each cab keeps
   the memory of its own blades: going to the other cab and back finds the glass as its blades left it, for the insects and the
-  drops of the rain (before the blades of the cab gone to took over the memory of the other one). The cab is the driven one, or the
-  one the crew is in when none is driven. The glasses of the other vehicles take the insects as before. Notices: players, on the
+  drops of the rain (before the blades of the cab gone to took over the memory of the other one). The cab is the one the crew is in,
+  or the driven one when no one is in a cab. The glasses of the other vehicles take the insects as before. Notices: players, on the
   side windows, the rear cab and the cabs with windows both ways. Needs: nothing.
 
 - **The far sun shadow cascades take turns while nothing moves** (#914, new, on by default). With

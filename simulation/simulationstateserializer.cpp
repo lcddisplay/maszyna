@@ -17,6 +17,7 @@ http://mozilla.org/MPL/2.0/.
 #include "simulation/simulationsounds.h"
 #include "simulation/simulationenvironment.h"
 #include "environment/liveweather.h"
+#include "environment/georeference.h"
 #include "simulation/simulationtest.h"
 #include "simulation/includedsbt.h"
 #include "scene/scenenodegroups.h"
@@ -116,6 +117,29 @@ glm::dvec3 origin_transform( glm::dvec3 Location, scene::scratch_data const &Scr
     return Location;
 }
 
+// the key of the place of the scenery on the planet, for the caches made of it there (world_logic_cache::load_settings::planetPlacement):
+// set with the body, empty on the plane
+std::string &planetPlacementKey() {
+
+    static std::string key;
+    return key;
+}
+
+// what the log says of the placement the //$g line of the main scenery file gave
+std::string placementSource( world_geometry::SceneryGeoreference const &Georeference, world_geometry::scenery_placement const &Placement ) {
+
+    switch( Georeference.grid ) {
+        case world_geometry::SceneryGrid::puwg1992:
+            return std::format( "by its //$g PUWG 1992 line ({:.3f} km E, {:.3f} km N), the north of the grid {:.4f} degrees east of the true north",
+                Georeference.east / 1000.0, Georeference.north / 1000.0, glm::degrees( Placement.Placement.azimuth ) );
+        case world_geometry::SceneryGrid::eu07424:
+            return std::format( "by its //$g EU07-424 line ({:g} km E, {:g} km N), in the grid of the fictional sceneries", Georeference.east, Georeference.north );
+        case world_geometry::SceneryGrid::none:
+            break;
+    }
+    return "with no georeference, at the default place";
+}
+
 // sets the body of the scenery about to be read, and the placement on it: the fictional planet with world.planet (not in the
 // editor, which would save the scenery in the axes of the planet), the plane otherwise. returns whether it goes onto the planet
 bool place_on_planet( std::string_view const Scenariofile ) {
@@ -124,6 +148,7 @@ bool place_on_planet( std::string_view const Scenariofile ) {
     if( Global.world_planet && false == onplanet ) {
         WriteLog( "world.planet: the scenery stays on the plane in the editor" );
     }
+    planetPlacementKey().clear();
     if( false == onplanet ) {
         world_geometry::set_current_body( world_geometry::body::plane() );
         world_geometry::clear_scenery_placement();
@@ -140,15 +165,21 @@ bool place_on_planet( std::string_view const Scenariofile ) {
         // in is the tangent plane at latitude 0, longitude 0
         world_geometry::clear_scenery_placement();
         world_geometry::set_plan_anchor( planet.surface_along( glm::dvec3 { 1.0, 0.0, 0.0 } ) );
+        planetPlacementKey() = std::format( "ecef {:a} {:a}", planet.a, planet.b );
         WriteLog( std::format( "world.planet: the scenery is read in the coordinates of the fictional planet ({}), with no projection", shape ) );
         return true;
     }
-    world_geometry::set_scenery_placement( { planet, world_geometry::eu07_424_anchor() } );
-    // the fields over the scenery are read in the tangent plane at its zero
-    world_geometry::set_plan_anchor( world_geometry::scenery_point( glm::dvec3 { 0.0 } ) );
-    WriteLog( Global.world_planet_radius > 0.0 ?
-        std::format( "world.planet: the scenery goes onto the fictional planet ({}), its zero at latitude 0, longitude 0", shape ) :
-        std::string { "world.planet: the scenery goes onto the fictional planet, its zero at latitude 0, longitude 0" } );
+    // the //$g line of the main scenery file puts it at its place: PUWG 1992 where it lies, EU07-424 in the shared grid of the fictional
+    // sceneries, and a scenery without one at the default anchor, in the centre of Poland, where the sun of the plane is
+    auto const grid { georeference::MainFileGeoreference( std::string { Scenariofile } ) };
+    auto const placement { world_geometry::PlacementOf( planet, grid ) };
+    world_geometry::set_scenery_placement( placement );
+    planetPlacementKey() = world_geometry::PlacementKey( planet, grid );
+    // the fields over the scenery are read in the tangent plane at its zero, in the axes of the scenery there
+    world_geometry::set_plan_anchor( placement.place( glm::dvec3 { 0.0 } ), glm::transpose( placement.frame( glm::dvec3 { 0.0 } ) ) );
+    auto const zero { world_geometry::to_geodetic( planet, placement.place( glm::dvec3 { 0.0 } ) ) };
+    WriteLog( std::format( "world.planet: the scenery goes onto the fictional planet ({}) {}, its zero at latitude {:.5f}, longitude {:.5f}",
+        shape, placementSource( grid, placement ), glm::degrees( zero.latitude ), glm::degrees( zero.longitude ) ) );
     return true;
 }
 
@@ -221,7 +252,7 @@ private:
         m_input.getTokens( 4 );
         m_input >> name >> track;
         if( simulation::Paths.find( track ) == nullptr ) {
-            m_fault = std::format( "track \"{}\" of trainset \"{}\" doesn't exist", track, name );
+            m_fault = std::format( R"(track "{}" of trainset "{}" doesn't exist)", track, name );
             return;
         }
         m_open = true;
@@ -251,7 +282,7 @@ private:
         m_input.getTokens( 4 );
         m_input >> rangemax >> rangemin >> name >> type;
         if( type != "dynamic" ) {
-            m_fault = std::format( "node \"{}\" of type \"{}\", only vehicles can be placed", name, type );
+            m_fault = std::format( R"(node "{}" of type "{}", only vehicles can be placed)", name, type );
             return;
         }
         skip_until( "enddynamic" );
@@ -841,12 +872,13 @@ current_load_settings( bool const Binaryterrain ) {
     settings.binary_terrain = Binaryterrain;
     settings.file_binary_terrain = Global.file_binary_terrain;
     settings.planet = Global.world_planet;
+    settings.planetPlacement = planetPlacementKey();
     settings.classicTrees = Global.treegenx_classic;
     settings.prepend = Global.prepend_scn;
     std::vector<std::pair<int, std::string>> overrides { Global.trainset_overrides.begin(), Global.trainset_overrides.end() };
     std::ranges::sort( overrides );
     for( auto const &[ line, text ] : overrides ) {
-        settings.trainset_overrides += std::to_string( line ) + "=" + text + ";";
+        settings.trainset_overrides += std::format( "{}={};", line, text );
     }
     return settings;
 }
@@ -891,6 +923,7 @@ directive_settings( deserializer_state const &Loading ) {
     settings.load_traction = Global.bLoadTraction;
     settings.file_binary_terrain = Global.file_binary_terrain;
     settings.planet = Global.world_planet;
+    settings.planetPlacement = planetPlacementKey();
     settings.switchTrackbeds = Global.CreateSwitchTrackbeds;
     return world_logic_cache::settings_hash( settings );
 }
@@ -977,6 +1010,9 @@ void
 write_world_source( deserializer_state &Loading, std::string_view const Tape, std::vector<std::string> const &Files, std::vector<std::size_t> const &Includes, std::uint64_t const Engine ) {
 
     auto const settings { map_settings( Loading.cachesettings ) };
+    // the tables of a scenery of millions of statements grew by doubling: the room they don't use goes ahead of the packages made
+    Loading.statements.statements.shrink_to_fit();
+    Loading.surroundings.shrink_to_fit();
     // every package gets the key of its run; in the editor's compile (reuse_asked()) the packages written before whose runs are as
     // they were are taken over, rather than made again
     world_source::earlier_packages earlier;
@@ -1210,14 +1246,14 @@ state_serializer::make_deserializer_state( std::string const &Scenariofile, bool
         WriteLog( "Logic cache built: the scenery is read from its files and recorded (--build-caches)" );
     }
     else {
-        reason = world_logic_cache::read_split( cachefile, cache_folder( cachefile ), logic_cache_engine(), settings, segments, table );
+        reason = world_logic_cache::read_split( cachefile, cache_folder( cachefile ), logic_cache_engine(), settings, segments, table, Global.world_binary_standalone );
         if( ( false == reason.empty() ) && ( true == Terrainblocks ) ) {
             // recorded where world.terrain gave way to an included SBT file (include_binary_terrain()): no cache of the shapes goes with it,
             // and the load went on as without the key, with the default binary terrain file where there is one
             auto sbtsettings { settings };
             sbtsettings.includedSbt = true;
             sbtsettings.binary_terrain = Classicterrain;
-            if( world_logic_cache::read_split( cachefile, cache_folder( cachefile ), logic_cache_engine(), sbtsettings, segments, table ).empty() ) {
+            if( world_logic_cache::read_split( cachefile, cache_folder( cachefile ), logic_cache_engine(), sbtsettings, segments, table, Global.world_binary_standalone ).empty() ) {
                 settings = std::move( sbtsettings );
                 reason.clear();
             }
@@ -1385,6 +1421,10 @@ state_serializer::deserialize_begin( std::string const &Scenariofile ) {
 	state->scratchpad.name = Scenariofile;
     read_classic_trees( state->input );
 	state->scratchpad.binary.terrainBlocks = terrainblocks;
+    if( SourcePassLeavesShapesOut( Global, onplanet ) ) {
+        WriteLog( "World source: the shapes aren't kept, as nothing this pass writes on the planet holds them (--world-source-only)" );
+        Region->LeaveShapesOut();
+    }
     // what the load without world.terrain would have, for an included SBT file world.terrain gives way to
     state->scratchpad.binary.terrainClassic = classicterrain && ( false == Global.test.skip_assets() );
 	state->scratchpad.binary.terrain_heights = terrainblocks && heightLayerWanted();
@@ -1514,7 +1554,7 @@ state_serializer::deserialize_statement( deserializer_state &Loading, std::strin
         catenary_scene_skin( Input, catenary_file( Input ) );
     }
     else {
-        ErrorLog(std::format("Bad scenario: unexpected token \"{}\" defined in file \"{}\" (line {})", Token, Input.Name(), Input.Line() - 1));
+        ErrorLog(std::format(R"(Bad scenario: unexpected token "{}" defined in file "{}" (line {}))", Token, Input.Name(), Input.Line() - 1));
     }
 }
 
@@ -3013,7 +3053,7 @@ state_serializer::deserialize_node( cParser &Input, scene::scratch_data &Scratch
 
         if( false == simulation::Vehicles.insert( vehicle ) ) {
 
-            ErrorLog(std::format("Bad scenario: duplicate vehicle name \"{}\" defined in file \"{}\" (line {})", vehicle->name(), Input.Name(), inputline));
+            ErrorLog(std::format(R"(Bad scenario: duplicate vehicle name "{}" defined in file "{}" (line {}))", vehicle->name(), Input.Name(), inputline));
         }
 
         if( vehicle->physics->CategoryFlag == 1 // trains only
@@ -3034,7 +3074,7 @@ state_serializer::deserialize_node( cParser &Input, scene::scratch_data &Scratch
         auto *path { made.release() };
         // duplicates of named tracks are currently experimentally allowed
         if( false == insert_named( simulation::Paths, path ) ) {
-            ErrorLog(std::format("Bad scenario: duplicate track name \"{}\" defined in file \"{}\" (line {})", path->name(), Input.Name(), inputline));
+            ErrorLog(std::format(R"(Bad scenario: duplicate track name "{}" defined in file "{}" (line {}))", path->name(), Input.Name(), inputline));
         }
         scene::Groups.insert( scene::Groups.handle(), path );
         simulation::Region->insert_and_register( path );
@@ -3049,7 +3089,7 @@ state_serializer::deserialize_node( cParser &Input, scene::scratch_data &Scratch
                 glm::dvec3 { 0.0 } :
                 glm::dvec3 { Scratchpad.location.offset.top() } ) );
         if( false == insert_named( simulation::Roads, road ) ) {
-            ErrorLog(std::format("Bad scenario: duplicate road name \"{}\" defined in file \"{}\" (line {})", road->name(), Input.Name(), inputline));
+            ErrorLog(std::format(R"(Bad scenario: duplicate road name "{}" defined in file "{}" (line {}))", road->name(), Input.Name(), inputline));
         }
         scene::Groups.insert( scene::Groups.handle(), road );
         // the lanes are regular paths, registered right away so they get joined with their neighbours along with the tracks
@@ -3091,7 +3131,7 @@ state_serializer::deserialize_node( cParser &Input, scene::scratch_data &Scratch
                 glm::dvec3 { 0.0 } :
                 glm::dvec3 { Scratchpad.location.offset.top() } ) );
         if( false == insert_named( simulation::Sweeps, sweep ) ) {
-            ErrorLog(std::format("Bad scenario: duplicate sweep name \"{}\" defined in file \"{}\" (line {})", sweep->name(), Input.Name(), inputline));
+            ErrorLog(std::format(R"(Bad scenario: duplicate sweep name "{}" defined in file "{}" (line {}))", sweep->name(), Input.Name(), inputline));
         }
         scene::Groups.insert( scene::Groups.handle(), sweep );
         scene::Layers.track( sweep, { sourcebegin, Input.TokenEnd() } );
@@ -3113,7 +3153,7 @@ state_serializer::deserialize_node( cParser &Input, scene::scratch_data &Scratch
             auto *road { new road_node( nodedata ) };
             road->define( stretch );
             if( false == insert_named( simulation::Roads, road ) ) {
-                ErrorLog(std::format("Bad scenario: duplicate road name \"{}\" defined in file \"{}\" (line {})", road->name(), Input.Name(), inputline));
+                ErrorLog(std::format(R"(Bad scenario: duplicate road name "{}" defined in file "{}" (line {}))", road->name(), Input.Name(), inputline));
             }
             scene::Groups.insert( scene::Groups.handle(), road );
             road->create_lanes();
@@ -3122,7 +3162,7 @@ state_serializer::deserialize_node( cParser &Input, scene::scratch_data &Scratch
         }
         else {
             if( false == insert_named( simulation::Junctions, junction ) ) {
-                ErrorLog(std::format("Bad scenario: duplicate junction name \"{}\" defined in file \"{}\" (line {})", junction->name(), Input.Name(), inputline));
+                ErrorLog(std::format(R"(Bad scenario: duplicate junction name "{}" defined in file "{}" (line {}))", junction->name(), Input.Name(), inputline));
             }
             scene::Groups.insert( scene::Groups.handle(), junction );
             scene::Layers.track( junction, { sourcebegin, Input.TokenEnd() } );
@@ -3137,7 +3177,7 @@ state_serializer::deserialize_node( cParser &Input, scene::scratch_data &Scratch
                 glm::dvec3 { 0.0 } :
                 glm::dvec3 { Scratchpad.location.offset.top() } ) );
         if( false == insert_named( simulation::Roadpoints, point ) ) {
-            ErrorLog(std::format("Bad scenario: duplicate road point name \"{}\" defined in file \"{}\" (line {})", point->name(), Input.Name(), inputline));
+            ErrorLog(std::format(R"(Bad scenario: duplicate road point name "{}" defined in file "{}" (line {}))", point->name(), Input.Name(), inputline));
         }
         scene::Groups.insert( scene::Groups.handle(), point );
         scene::Layers.track( point, { sourcebegin, Input.TokenEnd() } );
@@ -3151,7 +3191,7 @@ state_serializer::deserialize_node( cParser &Input, scene::scratch_data &Scratch
                 glm::dvec3 { 0.0 } :
                 glm::dvec3 { Scratchpad.location.offset.top() } ) );
         if( false == simulation::TrackPoints.insert( point ) ) {
-            ErrorLog(std::format("Bad scenario: duplicate track point name \"{}\" defined in file \"{}\" (line {})", point->name(), Input.Name(), inputline));
+            ErrorLog(std::format(R"(Bad scenario: duplicate track point name "{}" defined in file "{}" (line {}))", point->name(), Input.Name(), inputline));
         }
         scene::Groups.insert( scene::Groups.handle(), point );
         scene::Layers.track( point, { sourcebegin, Input.TokenEnd() } );
@@ -3171,7 +3211,7 @@ state_serializer::deserialize_node( cParser &Input, scene::scratch_data &Scratch
         reportUnturned( "power line", line->name(), Input, inputline, Scratchpad );
         reportDirectivePoles( line->Definition(), line->name(), Input, inputline );
         if( false == simulation::PowerLines.insert( line ) ) {
-            ErrorLog(std::format("Bad scenario: duplicate power line name \"{}\" defined in file \"{}\" (line {})", line->name(), Input.Name(), inputline));
+            ErrorLog(std::format(R"(Bad scenario: duplicate power line name "{}" defined in file "{}" (line {}))", line->name(), Input.Name(), inputline));
         }
         scene::Groups.insert( scene::Groups.handle(), line );
         scene::Layers.track( line, { sourcebegin, Input.TokenEnd() } );
@@ -3208,7 +3248,7 @@ state_serializer::deserialize_node( cParser &Input, scene::scratch_data &Scratch
         if( traction == nullptr ) { return; }
 
         if( false == insert_named( simulation::Traction, traction ) ) {
-            ErrorLog(std::format("Bad scenario: duplicate traction piece name \"{}\" defined in file \"{}\" (line {})", traction->name(), Input.Name(), inputline));
+            ErrorLog(std::format(R"(Bad scenario: duplicate traction piece name "{}" defined in file "{}" (line {}))", traction->name(), Input.Name(), inputline));
         }
         scene::Groups.insert( scene::Groups.handle(), traction );
         simulation::Region->insert_and_register( traction );
@@ -3221,7 +3261,7 @@ state_serializer::deserialize_node( cParser &Input, scene::scratch_data &Scratch
         if( powersource == nullptr ) { return; }
 
         if( false == insert_named( simulation::Powergrid, powersource ) ) {
-            ErrorLog(std::format("Bad scenario: duplicate power grid source name \"{}\" defined in file \"{}\" (line {})", powersource->name(), Input.Name(), inputline));
+            ErrorLog(std::format(R"(Bad scenario: duplicate power grid source name "{}" defined in file "{}" (line {}))", powersource->name(), Input.Name(), inputline));
         }
         // not put into the region: a power source has no shape to draw or click and no ends to join at a point, and all that uses it
         // finds it by name in the power grid (the traction pieces it feeds, voltage events, the catenary power, the snapshot), which
@@ -3340,7 +3380,7 @@ state_serializer::deserialize_node( cParser &Input, scene::scratch_data &Scratch
 
         auto *memorycell { deserialize_memorycell( Input, Scratchpad, nodedata ) };
         if( false == insert_named( simulation::Memory, memorycell ) ) {
-            ErrorLog(std::format("Bad scenario: duplicate memory cell name \"{}\" defined in file \"{}\" (line {})", memorycell->name(), Input.Name(), inputline));
+            ErrorLog(std::format(R"(Bad scenario: duplicate memory cell name "{}" defined in file "{}" (line {}))", memorycell->name(), Input.Name(), inputline));
         }
         scene::Groups.insert( scene::Groups.handle(), memorycell );
         simulation::Region->insert( memorycell );
@@ -3350,7 +3390,7 @@ state_serializer::deserialize_node( cParser &Input, scene::scratch_data &Scratch
 
         auto *eventlauncher { deserialize_eventlauncher( Input, Scratchpad, nodedata ) };
         if( false == simulation::Events.insert( eventlauncher ) ) {
-            ErrorLog(std::format("Bad scenario: duplicate event launcher name \"{}\" defined in file \"{}\" (line {})", eventlauncher->name(), Input.Name(), inputline));
+            ErrorLog(std::format(R"(Bad scenario: duplicate event launcher name "{}" defined in file "{}" (line {}))", eventlauncher->name(), Input.Name(), inputline));
         }
         else {
             note_statement( static_cast<scene::basic_node const *>( eventlauncher ) );
@@ -3373,7 +3413,7 @@ state_serializer::deserialize_node( cParser &Input, scene::scratch_data &Scratch
 
         auto *sound { deserialize_sound( Input, Scratchpad, nodedata ) };
         if( false == insert_named( simulation::Sounds, sound ) ) {
-            ErrorLog(std::format("Bad scenario: duplicate sound node name \"{}\" defined in file \"{}\" (line {})", sound->name(), Input.Name(), inputline));
+            ErrorLog(std::format(R"(Bad scenario: duplicate sound node name "{}" defined in file "{}" (line {}))", sound->name(), Input.Name(), inputline));
         }
         simulation::Region->insert( sound );
     }
@@ -3443,7 +3483,7 @@ state_serializer::insert_model( TAnimModel *Instance, cParser const &Input, std:
     }
 
     if( false == insert_named( simulation::Instances, Instance ) ) {
-        ErrorLog(std::format("Bad scenario: duplicate 3d model instance name \"{}\" defined in file \"{}\" (line {})", Instance->name(), Input.Name(), Line));
+        ErrorLog(std::format(R"(Bad scenario: duplicate 3d model instance name "{}" defined in file "{}" (line {}))", Instance->name(), Input.Name(), Line));
     }
     scene::Groups.insert( scene::Groups.handle(), Instance );
     simulation::Region->insert( Instance );
@@ -3942,7 +3982,7 @@ state_serializer::deserialize_reversed( cParser &Input, scene::scratch_data &Scr
 
     if( false == Scratchpad.trainset.is_open
      || false == Scratchpad.trainset.vehicles.empty() ) {
-        ErrorLog(std::format("Bad trainset: \"reversed\" has to follow the trainset header, ahead of its vehicles, in file \"{}\" (line {})", Input.Name(), Input.Line() - 1));
+        ErrorLog(std::format(R"(Bad trainset: "reversed" has to follow the trainset header, ahead of its vehicles, in file "{}" (line {}))", Input.Name(), Input.Line() - 1));
         return;
     }
     Scratchpad.trainset.reversed = true;
@@ -4044,7 +4084,7 @@ state_serializer::deserialize_editorterrain(cParser &Input, scene::scratch_data 
 {
 	// the chunk files of the first editor terrain were replaced with the heightmap terrain before they were used in sceneries
 	skip_until(Input, "endeditorterrain");
-	WriteLog("Bad scenario: obsolete \"editorterrain\" directive ignored, the editor terrain is \"heightmap_terrain\" now", logtype::generic);
+	WriteLog(R"(Bad scenario: obsolete "editorterrain" directive ignored, the editor terrain is "heightmap_terrain" now)", logtype::generic);
 }
 
 namespace {
@@ -4362,7 +4402,7 @@ state_serializer::deserialize_dynamic( cParser &Input, scene::scratch_data &Scra
     auto *path = Scratchpad.trainset.path != nullptr ? Scratchpad.trainset.path : simulation::Paths.find( pathname );
     if( path == nullptr ) {
 
-        ErrorLog(std::format("Bad scenario: vehicle \"{}\" placed on nonexistent path \"{}\" in file \"{}\" (line {})", Nodedata.name, pathname, Input.Name(), inputline));
+        ErrorLog(std::format(R"(Bad scenario: vehicle "{}" placed on nonexistent path "{}" in file "{}" (line {}))", Nodedata.name, pathname, Input.Name(), inputline));
         if( false == ended ) {
             skip_until( Input, "enddynamic" );
         }
