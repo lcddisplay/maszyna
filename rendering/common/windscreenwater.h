@@ -85,6 +85,9 @@ class windscreen_water
 	// the mask of the wipers of a glass (a texture of the renderer) baked into its map; false when the texture isn't ready yet
 	// (tried again with the next frame)
 	virtual bool gpu_bake(std::size_t Slot, texture_handle Mask, gl::water_ubs const &Block) = 0;
+	// the mask of the wipers of a glass worked out from the rubbers of the blades (gfx::wiper_rubber), a vec4 a texel of its map,
+	// put in its map as gpu_bake() bakes the texture; false when it can't be yet (tried again with the next frame)
+	virtual bool gpu_blades(std::size_t Slot, std::vector<glm::vec4> const &Blades) = 0;
 	// the step of the simulation of the glasses Block says are simulated; Tries: the most landings tried on a glass
 	virtual void gpu_step(gl::water_ubs const &Block, std::uint32_t Tries) = 0;
 	// the snow of a glass of the snow laid together from the sprites of its atlas into its layer, after the step
@@ -98,6 +101,7 @@ class windscreen_water
 		material_handle material{null_handle};
 		TSubModel *submodel{nullptr}; // the first piece of the glass in the cab, for the material it has now
 		texture_handle mask{null_handle};
+		std::vector<glm::vec4> blades; // the mask from the rubbers of the blades, a texel of the map each (empty: the texture is baked)
 		float densest{0.f}; // the most metres squared a unit of the uv holds
 		float area{0.f}; // metres squared of the glass
 		double landings{0.0}; // the share of a landing left over from the steps before
@@ -107,8 +111,9 @@ class windscreen_water
 
 	// the glasses of the model of a cab found and set up
 	void build(TModel3d &Cab);
-	// the triangles of a glass laid into its map; Inside: a point inside the cab
-	void rasterize(TSubModel const *Submodel, material_handle Material, glm::vec3 const &Inside, std::vector<glm::vec4> &Axes) const;
+	// the triangles of a glass laid into its map; Inside: a point inside the cab; Places: where each texel of the map lies in the
+	// model (when given)
+	void rasterize(TSubModel const *Submodel, material_handle Material, glm::vec3 const &Inside, std::vector<glm::vec4> &Axes, std::vector<glm::vec3> *Places = nullptr) const;
 	// the slots given to the materials of the glasses (every frame: a material made anew takes its default params)
 	void assign(bool Assigned);
 	// the snow of the glasses of the snow Block says are simulated laid together, after the step

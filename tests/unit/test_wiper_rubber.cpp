@@ -1,0 +1,112 @@
+#include "stdafx.h"
+#include "doctest.h"
+
+#include <vector>
+
+#include <glm/gtc/matrix_transform.hpp>
+
+#include "rendering/common/wiperrubber.h"
+
+// the masks of the wipers worked out from the rubbers of the blades (gfx::wiper_rubber, wiper_rubber.glsl): a place the rubber
+// goes over at a turn of the arm gets the place of the blade the model shows at that turn, outside its sweep nothing
+
+namespace {
+
+// an arm at Pivot turned by Turn (its local y the axis of the sweep), and a rubber along it at rest: points from 0.2 to 0.6 m
+// out along its local -z, a little off the axis line and 0.05 m down its local y (towards the glass)
+struct arm
+{
+	glm::dmat4 transform;
+	std::vector<glm::dvec3> rubber;
+};
+
+arm make_arm(glm::dvec3 const &Pivot, glm::dmat4 const &Turn)
+{
+	arm result;
+	result.transform = glm::translate(glm::dmat4{1.0}, Pivot) * Turn;
+	for (int step = 0; step <= 8; ++step)
+	{
+		auto const along{0.2 + 0.05 * step};
+		for (double const side : {-0.004, 0.004})
+			result.rubber.emplace_back(result.transform * glm::dvec4{0.03 + side, -0.05, -along, 1.0});
+	}
+	return result;
+}
+
+// the rubber of Arm turned by Degrees, as the model turns it
+std::vector<glm::dvec3> turned(arm const &Arm, double const Degrees)
+{
+	auto const turn{glm::rotate(glm::dmat4{1.0}, glm::radians(Degrees), glm::dvec3{0.0, 1.0, 0.0})};
+	std::vector<glm::dvec3> points;
+	for (auto const &point : Arm.rubber)
+		points.emplace_back(Arm.transform * turn * glm::inverse(Arm.transform) * glm::dvec4{point, 1.0});
+	return points;
+}
+
+} // namespace
+
+TEST_CASE("wiper rubber: a place the rubber goes over at a turn of the arm gets the place of the blade at that turn")
+{
+	for (double const degrees : {-72.0, 72.0})
+	{
+		CAPTURE(degrees);
+		// an arm turned and mirrored as the models have them (a transformation of either handedness)
+		for (auto const &frame : {glm::rotate(glm::dmat4{1.0}, glm::radians(20.0), glm::dvec3{0.3, 0.2, 1.0}),
+		                          glm::scale(glm::dmat4{1.0}, glm::dvec3{-1.0, 1.0, 1.0}) * glm::rotate(glm::dmat4{1.0}, glm::radians(-35.0), glm::dvec3{1.0, 0.1, 0.2})})
+		{
+			auto const wiper{make_arm(glm::dvec3{0.65, -7.5, 3.42}, frame)};
+			auto const rubber{gfx::wiper_rubber::measure(wiper.rubber, wiper.transform, degrees)};
+			REQUIRE(rubber.valid);
+			CHECK(rubber.angle == doctest::Approx(glm::radians(72.0)));
+			for (double const share : {0.0, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0})
+			{
+				CAPTURE(share);
+				auto const points{turned(wiper, degrees * share)};
+				// the middle of the rubber at that turn, seen across the plane of the sweep
+				auto const middle{(points[6] + points[7]) * 0.5};
+				auto const value{gfx::wiper_rubber::mask(rubber, middle, rubber.axis)};
+				// the arm turns by the smoothstep of the place of the blade (TDynamicObject::UpdateWiper)
+				auto const place{std::max(gfx::wiper_rubber::place_of_turn(share), 0.004)};
+				CHECK(value == doctest::Approx(place).epsilon(0.01));
+				auto const shown{place * place * (3.0 - 2.0 * place)};
+				CHECK(shown == doctest::Approx(share).epsilon(1e-6));
+			}
+			// beyond the sweep, beyond the ends of the rubber: nothing
+			auto const over{turned(wiper, degrees * 1.3)};
+			CHECK(gfx::wiper_rubber::mask(rubber, (over[6] + over[7]) * 0.5, rubber.axis) == 0.0);
+			auto const before{turned(wiper, -degrees * 0.3)};
+			CHECK(gfx::wiper_rubber::mask(rubber, (before[6] + before[7]) * 0.5, rubber.axis) == 0.0);
+			auto const half{turned(wiper, degrees * 0.5)};
+			auto const pivot{rubber.pivot + rubber.axis * rubber.depth};
+			CHECK(gfx::wiper_rubber::mask(rubber, pivot + (half[0] - pivot) * 0.5, rubber.axis) == 0.0);
+			CHECK(gfx::wiper_rubber::mask(rubber, pivot + (half.back() - pivot) * 1.3, rubber.axis) == 0.0);
+		}
+	}
+}
+
+TEST_CASE("wiper rubber: the glass of the cab inside the rubber shows where the ray from the eye meets the rubber")
+{
+	auto const wiper{make_arm(glm::dvec3{0.0, 0.0, 0.0}, glm::dmat4{1.0})};
+	auto const rubber{gfx::wiper_rubber::measure(wiper.rubber, wiper.transform, -72.0)};
+	REQUIRE(rubber.valid);
+	auto const points{turned(wiper, -36.0)};
+	auto const middle{(points[6] + points[7]) * 0.5};
+	auto const value{gfx::wiper_rubber::mask(rubber, middle, rubber.axis)};
+	// a glass 0.03 m further along the axis, seen from an eye off to the side: the pixel on the ray from the eye to the rubber
+	auto const eye{middle + rubber.axis * 0.8 + rubber.e1 * 0.3};
+	auto const toward{glm::normalize(middle - eye)};
+	auto const pixel{middle - toward * (0.03 / glm::dot(-toward, rubber.axis))};
+	CHECK(gfx::wiper_rubber::mask(rubber, pixel, toward) == doctest::Approx(value).epsilon(1e-6));
+	// the same pixel seen straight across the plane is another place of the sweep
+	CHECK(gfx::wiper_rubber::mask(rubber, pixel, rubber.axis) != doctest::Approx(value).epsilon(0.01));
+}
+
+TEST_CASE("wiper rubber: no rubber is measured from too little, on the axis or for an arm which doesn't turn")
+{
+	auto const wiper{make_arm(glm::dvec3{0.0}, glm::dmat4{1.0})};
+	CHECK_FALSE(gfx::wiper_rubber::measure({}, wiper.transform, 72.0).valid);
+	CHECK_FALSE(gfx::wiper_rubber::measure({wiper.rubber.front()}, wiper.transform, 72.0).valid);
+	CHECK_FALSE(gfx::wiper_rubber::measure(wiper.rubber, wiper.transform, 0.0).valid);
+	CHECK_FALSE(gfx::wiper_rubber::measure({glm::dvec3{0.0, -0.05, 0.0}, glm::dvec3{0.0, -0.06, 0.0}}, wiper.transform, 72.0).valid);
+	CHECK(gfx::wiper_rubber::mask(gfx::wiper_rubber::shape{}, glm::dvec3{0.0}, glm::dvec3{0.0, 1.0, 0.0}) == 0.0);
+}

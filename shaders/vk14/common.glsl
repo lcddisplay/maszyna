@@ -388,6 +388,10 @@ layout(std140, set = PASS_SET, binding = SCENE_UBO) uniform scene_ubo
 	vec4 bugs_ends;
 	vec4 wiper_bugs_out_rear;
 	vec4 wiper_bugs_return_rear;
+	// the rubbers of the blades of the wipers of the channels of the masks (gl::scene_ubs::wiper_rubber, wiper_rubber.glsl)
+	vec4 wiper_rubber[16];
+	vec4 wiper_origin_hi;
+	vec4 wiper_origin_lo;
 };
 
 #ifndef LAYOUT_COMPUTE

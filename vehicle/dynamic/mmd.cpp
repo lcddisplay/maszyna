@@ -984,7 +984,8 @@ void TDynamicObject::loadModelsMirrorWiperKeyword( cParser &parser, std::string 
                 }
 }
 
-// animwiperprefix: <prefix>, the parts of wiper N named <prefix>N_p1, _p2 (arms) and _p3 (blade)
+// animwiperprefix: <prefix>, the parts of wiper N named <prefix>N_p1, _p2 (arms) and _p3 (blade), and the rubber of its blade
+// <prefix>N_guma when the model has it (TDynamicObject::wiperRubbers)
 void TDynamicObject::loadWiperPrefix(cParser &parser, std::string &token, std::string &asAnimName)
 {
 	parser.getTokens(1, false);
@@ -996,6 +997,8 @@ void TDynamicObject::loadWiperPrefix(cParser &parser, std::string &token, std::s
 		{
 			asAnimName = std::format("{}{}", token, i + 1);
 			bindWiperArm(i, {asAnimName + "_p1", asAnimName + "_p2", asAnimName + "_p3"});
+			if (i < static_cast<int>(wiperRubbers.size()))
+				wiperRubbers[i] = GetSubmodelFromName(mdModel, asAnimName + "_guma");
 		}
 	}
 }

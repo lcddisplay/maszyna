@@ -19,6 +19,7 @@ http://mozilla.org/MPL/2.0/.
 #include "rendering/vulkan14/vulkan14commands.h"
 #include "rendering/screenshot.h"
 #include "rendering/editoroverlay.h"
+#include "rendering/common/wiperrubber.h"
 #include "rendering/common/castersides.h"
 #include "rendering/common/exposure.h"
 #include "application/application.h"
@@ -1781,10 +1782,13 @@ void vulkan14_renderer::render_viewport(std::size_t const Index)
 			// the blades seen from the cab the masks are read in: with CabWipers the one the crew is in, else as the insects take it
 			auto const maskcab{owner->WiperMaskByCab() ? owner->WiperMaskCab() : gfx::GlassInsects::Cab(owner->ActiveCab(), owner->OccupiedCab())};
 			m_glassinsects.Blades(scene_ubs, owner->dWiperPos, owner->wiperDirection, maskcab, owner->WiperMaskChannels(maskcab != 0 ? maskcab : 1), static_cast<float>(m_wiperrain));
+			// the masks of the glasses of its cab from the rubbers of the blades, where the model has them (wiper_rubber.glsl)
+			gfx::wiper_rubber::publish(scene_ubs, owner, owner->WiperMaskChannels(maskcab != 0 ? maskcab : 1));
 		}
 		else
 		{
 			scene_ubs.wiper_pos = glm::vec4{0.};
+			gfx::wiper_rubber::publish(scene_ubs, nullptr, {});
 		}
 	}
 	// the stages after D: no contact shadows, no cascades fitted to the depth, no shadow maps of headlights

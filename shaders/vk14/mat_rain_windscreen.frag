@@ -78,6 +78,7 @@ layout(location = 1) out vec4 out_motion;
 layout(set = MATERIAL_SET, binding = MATERIAL_TEXTURE_FIRST + 0) uniform sampler2D diffuse;
 layout(set = MATERIAL_SET, binding = MATERIAL_TEXTURE_FIRST + 1) uniform sampler2D raindropsatlas;
 layout(set = MATERIAL_SET, binding = MATERIAL_TEXTURE_FIRST + 2) uniform sampler2D wipermask;
+#include "wiper_rubber.glsl"
 layout(set = MATERIAL_SET, binding = MATERIAL_TEXTURE_FIRST + 3) uniform sampler2D normalmap;
 
 // --- Haze of the wet glass (blur) ------------------------------------------------
@@ -581,7 +582,7 @@ float wsKept(vec2 cg, float rad, float sCW, float sCH, float gridSize)
 // the rain fallen (rain_state.x) since a blade last went over this place (texture UV); -1 where no blade goes or not known
 float wsWipeRain(vec2 co)
 {
-    vec4  mask    = textureLod(wipermask, co, 0.0);
+    vec4  mask    = wiper_mask_at(co);
     vec4  at      = wsWipePass(mask);
     float fallen  = -1.0;
     for (int i = 0; i < 4; ++i)
@@ -625,6 +626,7 @@ void main()
     // ---- screen-space derivatives (before any non-uniform flow) ----
     // only what the drops, the droplets and the rivulets read is kept through their loops; the frame of the glass, the change of the
     // view and the lens are worked out again for the shading after them (fewer registers in the loops: more pixels at once)
+	wiper_rubber_setup(f_pos.xyz, f_coord);   // the masks of the rubbers (wiper_rubber.glsl): derivatives, uniform flow
     vec2  duv1    = dFdx(f_coord);
     vec2  duv2    = dFdy(f_coord);
     float uvPerPx = max(length(duv1), length(duv2));
@@ -1114,7 +1116,7 @@ float GetMixFactor(in vec2 co, out float side) {
     bvec4 is_out = lessThanEqual(movePhase, vec4(1.));
     movePhase = mix(vec4(2.) - movePhase, movePhase, is_out);
 
-    vec4 mask = textureLod(wipermask, co, 0.0);   // called from non-uniform flow: no implicit derivatives
+    vec4 mask = wiper_mask_at(co);   // called from non-uniform flow: no implicit derivatives
 
     vec4 areaMask = step(.001, mask);
 

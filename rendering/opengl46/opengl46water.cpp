@@ -310,6 +310,18 @@ bool opengl46_windscreen_water::gpu_bake(std::size_t const Slot, texture_handle 
 	return true;
 }
 
+bool opengl46_windscreen_water::gpu_blades(std::size_t const Slot, std::vector<glm::vec4> const &Blades)
+{
+	if (!m_storage)
+		return false;
+	// the frames before may still draw with the storage
+	::glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
+	auto const [bladesoffset, bladessize]{gl::water_slot_parts(Slot)[2]};
+	m_storage->update(Blades.data(), static_cast<GLintptr>(bladesoffset), static_cast<GLsizeiptr>(std::min(bladessize, Blades.size() * sizeof(glm::vec4))));
+	::glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
+	return true;
+}
+
 bool opengl46_windscreen_water::gpu_snow_layer(std::size_t const Slot, texture_handle const Atlas, texture_handle const Normal, gl::water_ubs const &Block)
 {
 	if ((!m_storage) || (!m_programs[pass::snowlayer]) || (Slot >= gl::WATER_SLOTS) || (Atlas == null_handle) || (Normal == null_handle))

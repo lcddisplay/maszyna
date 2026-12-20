@@ -9,6 +9,7 @@ http://mozilla.org/MPL/2.0/.
 
 #include "stdafx.h"
 #include "rendering/common/windscreenwater.h"
+#include "rendering/common/wiperrubber.h"
 
 #include <algorithm>
 #include <bit>
@@ -161,7 +162,7 @@ void windscreen_water::assign(bool const Assigned)
 	}
 }
 
-void windscreen_water::rasterize(TSubModel const *Submodel, material_handle const Material, glm::vec3 const &Inside, std::vector<glm::vec4> &Axes) const
+void windscreen_water::rasterize(TSubModel const *Submodel, material_handle const Material, glm::vec3 const &Inside, std::vector<glm::vec4> &Axes, std::vector<glm::vec3> *Places) const
 {
 	if ((Submodel->m_material != Material) || (Submodel->eType != GL_TRIANGLES))
 	{
@@ -237,6 +238,11 @@ void windscreen_water::rasterize(TSubModel const *Submodel, material_handle cons
 					continue;
 				}
 				auto const texel{static_cast<std::size_t>(y) * gl::WATER_MAP + static_cast<std::size_t>(x)};
+				if (Places != nullptr)
+				{
+					auto const weights{inverse * (point - uv[0])};
+					(*Places)[texel] = position[0] + e1 * weights.x + e2 * weights.y;
+				}
 				Axes[texel * 2] = glm::vec4{tu, 1.f};
 				Axes[texel * 2 + 1] = glm::vec4{tv, out};
 			}
@@ -296,7 +302,8 @@ void windscreen_water::build(TModel3d &Cab)
 	for (auto const material : materials)
 	{
 		std::vector axes(texels * 2, glm::vec4{0.f});
-		visit_submodels(root, [this, material, &inside, &axes](TSubModel *Submodel) { rasterize(Submodel, material, inside, axes); });
+		std::vector places(texels, glm::vec3{0.f});
+		visit_submodels(root, [this, material, &inside, &axes, &places](TSubModel *Submodel) { rasterize(Submodel, material, inside, axes, &places); });
 		auto &glass{m_glasses[m_glasscount]};
 		glass = windscreen_water::glass{};
 		glass.material = material;
@@ -307,6 +314,39 @@ void windscreen_water::build(TModel3d &Cab)
 		auto const *opengl{m_host.material(material)};
 		glass.snow = is_snow_glass(opengl);
 		glass.mask = opengl->textures[opengl->shader->texture_conf.at("wipermask").id];
+		// the mask from the rubbers of the blades, when every channel which follows a wiper has the rubber of its blade (the glass
+		// as it is, without the eye: across the plane of the sweep)
+		if (m_vehicle != nullptr)
+		{
+			auto const channels{m_vehicle->WiperMaskChannels(m_vehicle->WiperMaskCab())};
+			std::array<gfx::wiper_rubber::shape, 4> rubbers;
+			bool any{false};
+			bool all{true};
+			for (std::size_t channel = 0; channel < channels.size(); ++channel)
+			{
+				if (channels[channel] < 0)
+					continue;
+				rubbers[channel] = gfx::wiper_rubber::of(*m_vehicle, channels[channel]);
+				any = any || rubbers[channel].valid;
+				all = all && rubbers[channel].valid;
+			}
+			if (any && all)
+			{
+				glass.blades.assign(texels, glm::vec4{0.f});
+				for (std::size_t texel = 0; texel < texels; ++texel)
+				{
+					if (axes[texel * 2].w <= 0.f)
+						continue;
+					glm::dvec3 const place{places[texel]};
+					for (std::size_t channel = 0; channel < rubbers.size(); ++channel)
+					{
+						if (rubbers[channel].valid)
+							glass.blades[texel][static_cast<glm::length_t>(channel)] = static_cast<float>(gfx::wiper_rubber::mask(rubbers[channel], place, rubbers[channel].axis));
+					}
+				}
+				WriteLog("windscreen water: the mask of the wipers of a glass from the rubbers of the blades");
+			}
+		}
 		for (std::size_t texel = 0; texel < texels; ++texel)
 		{
 			if (axes[texel * 2].w > 0.f)
@@ -441,7 +481,7 @@ void windscreen_water::update(double const Seconds)
 		if (false == glass.baked)
 		{
 			block.counts = glm::uvec4{0u, 0u, static_cast<std::uint32_t>(slot), 0u};
-			glass.baked = gpu_bake(slot, glass.mask, block);
+			glass.baked = glass.blades.empty() ? gpu_bake(slot, glass.mask, block) : gpu_blades(slot, glass.blades);
 		}
 	}
 	assign(true);

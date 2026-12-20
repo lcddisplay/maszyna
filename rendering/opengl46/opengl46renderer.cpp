@@ -9,6 +9,7 @@ http://mozilla.org/MPL/2.0/.
 
 #include "stdafx.h"
 #include "rendering/geometrystreamer.h"
+#include "rendering/common/wiperrubber.h"
 #include "rendering/common/memoryreport.h"
 #include "rendering/opengl46/opengl46renderer.h"
 #include "rendering/common/debugwindows.h"
@@ -1755,10 +1756,13 @@ void opengl46_renderer::Render_pass(viewport_config &vp, rendermode const Mode)
 				// the blades seen from the cab the masks are read in: with CabWipers the one the crew is in, else as the insects take it
 				auto const maskcab{owner->WiperMaskByCab() ? owner->WiperMaskCab() : gfx::GlassInsects::Cab(owner->ActiveCab(), owner->OccupiedCab())};
 				m_glassinsects.Blades(scene_ubs, owner->dWiperPos, owner->wiperDirection, maskcab, owner->WiperMaskChannels(maskcab != 0 ? maskcab : 1), static_cast<float>(m_wiperrain));
+				// the masks of the glasses of its cab from the rubbers of the blades, where the model has them (wiper_rubber.glsl)
+				gfx::wiper_rubber::publish(scene_ubs, owner, owner->WiperMaskChannels(maskcab != 0 ? maskcab : 1));
 			}
 			else
 			{
 				scene_ubs.wiper_pos = glm::vec4{0.};
+				gfx::wiper_rubber::publish(scene_ubs, nullptr, {});
 			}
 		}
 		// the reflections: the ground below the horizon of the environment map, and the screen space ones set up for the colour

@@ -387,6 +387,40 @@ bool windscreen_water::gpu_bake(std::size_t const Slot, texture_handle const Mas
 	return true;
 }
 
+bool windscreen_water::gpu_blades(std::size_t const Slot, std::vector<glm::vec4> const &Blades)
+{
+	auto const commands{m_host.commands()};
+	if ((commands == nullptr) || (false == m_full) || Blades.empty())
+	{
+		return false;
+	}
+	auto const part{gl::water_slot_parts(Slot)[2]};
+	auto const size{std::min<VkDeviceSize>(static_cast<VkDeviceSize>(part.second), static_cast<VkDeviceSize>(Blades.size() * sizeof(glm::vec4)))};
+	auto staging{std::make_shared<buffer>()};
+	if ((false == staging->create(*m_memory, size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, memory_kind::upload, "windscreen water blades")) || (staging->mapped() == nullptr))
+	{
+		ErrorLog("windscreen water: no staging buffer for the mask of the wipers of a glass");
+		return false;
+	}
+	std::memcpy(staging->mapped(), Blades.data(), static_cast<std::size_t>(size));
+	staging->flush(0, size);
+	begin(commands);
+	VkBufferCopy2 region{};
+	region.sType = VK_STRUCTURE_TYPE_BUFFER_COPY_2;
+	region.dstOffset = static_cast<VkDeviceSize>(part.first);
+	region.size = size;
+	VkCopyBufferInfo2 copy{};
+	copy.sType = VK_STRUCTURE_TYPE_COPY_BUFFER_INFO_2;
+	copy.srcBuffer = staging->handle();
+	copy.dstBuffer = m_storage->handle();
+	copy.regionCount = 1;
+	copy.pRegions = &region;
+	commands->copy_buffer2(&copy);
+	compute_barrier(commands);
+	m_deletions->push(m_uploads->current_value(), [staging]() { /* destroyed with the capture once the frames in flight are done */ });
+	return true;
+}
+
 bool windscreen_water::gpu_snow_layer(std::size_t const Slot, texture_handle const Atlas, texture_handle const Normal, gl::water_ubs const &Block)
 {
 	auto const commands{m_host.commands()};

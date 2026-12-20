@@ -386,6 +386,9 @@ private:
 	glm::dvec3 vFloor; // podłoga dla ładunku
   public:
     TAnim *wipers; // wycieraczki
+	// the rubbers of the blades of the wipers (<prefix>N_guma of animwiperprefix:, children of the arms), null where the model has
+	// none: the glasses of the cab work their masks out from them (gfx::wiper_rubber) instead of reading the texture of the mask
+	std::array<TSubModel *, 4> wiperRubbers{};
 	// the wipers of the vehicle (physics/components/wipers.h) as their last step left them, for the renderers: where each is
 	// (0 parked .. 1 at the far end) and whether it goes back
 	std::vector<double> dWiperPos;
