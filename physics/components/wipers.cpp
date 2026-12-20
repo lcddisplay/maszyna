@@ -255,6 +255,28 @@ void Wipers::stepDragged(Arm &arm, double const target, double const dt) const
 	arm.position = arm.returning ? std::max(goal, arm.position - step) : std::min(goal, arm.position + step);
 }
 
+int Wipers::MaskChannelWiper(int const channel, int const count, int const cab, int const cabWipers)
+{
+	if (cab == 0 || channel < 0)
+	{
+		return -1;
+	}
+	if (MaskByCab(count, cabWipers))
+	{
+		if (channel >= cabWipers)
+		{
+			return -1;
+		}
+		auto const wiper{cab > 0 ? channel : cabWipers + channel};
+		return wiper < count ? wiper : -1;
+	}
+	if (channel >= count)
+	{
+		return -1;
+	}
+	return cab > 0 ? channel : count - 1 - channel;
+}
+
 std::vector<WiperMotion> const &Wipers::Update(WiperSupply const &supply, double const dt)
 {
 	motions.assign(arms.size(), WiperMotion{});
