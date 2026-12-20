@@ -1794,7 +1794,7 @@ void vulkan14_renderer::render_viewport(std::size_t const Index)
 		if (owner != nullptr)
 		{
 			// the blades for the glasses: the rain where they went, their places, the moments they left their ends
-			gl::wiper_blades(scene_ubs, m_wiperlastpos, owner->dWiperPos, owner->wiperDirection, owner->ActiveCab() < 0, static_cast<float>(m_wiperrain), static_cast<float>(m_wiperbugs));
+			gl::wiper_blades(scene_ubs, m_wiperlastpos, owner->dWiperPos, owner->wiperDirection, owner->WiperMaskChannels(owner->WiperMaskCab() != 0 ? owner->WiperMaskCab() : 1), static_cast<float>(m_wiperrain), static_cast<float>(m_wiperbugs));
 		}
 		else
 		{
