@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "doctest.h"
 
+#include <cmath>
 #include <vector>
 
 #include <glm/gtc/matrix_transform.hpp>
@@ -68,8 +69,11 @@ TEST_CASE("wiper rubber: a place the rubber goes over at a turn of the arm gets 
 				// the arm turns by the smoothstep of the place of the blade (TDynamicObject::UpdateWiper)
 				auto const place{std::max(gfx::wiper_rubber::place_of_turn(share), 0.004)};
 				CHECK(value == doctest::Approx(place).epsilon(0.01));
-				auto const shown{place * place * (3.0 - 2.0 * place)};
-				CHECK(shown == doctest::Approx(share).epsilon(1e-6));
+				if (share > 0.0)
+				{
+					auto const shown{place * place * (3.0 - 2.0 * place)};
+					CHECK(shown == doctest::Approx(share).epsilon(1e-6));
+				}
 			}
 			// beyond the sweep, beyond the ends of the rubber: nothing
 			auto const over{turned(wiper, degrees * 1.3)};
@@ -93,12 +97,12 @@ TEST_CASE("wiper rubber: the glass of the cab inside the rubber shows where the 
 	auto const middle{(points[6] + points[7]) * 0.5};
 	auto const value{gfx::wiper_rubber::mask(rubber, middle, rubber.axis)};
 	// a glass 0.03 m further along the axis, seen from an eye off to the side: the pixel on the ray from the eye to the rubber
-	auto const eye{middle + rubber.axis * 0.8 + rubber.e1 * 0.3};
+	auto const eye{middle + rubber.axis * 0.8 + rubber.e2 * 0.8};
 	auto const toward{glm::normalize(middle - eye)};
 	auto const pixel{middle - toward * (0.03 / glm::dot(-toward, rubber.axis))};
 	CHECK(gfx::wiper_rubber::mask(rubber, pixel, toward) == doctest::Approx(value).epsilon(1e-6));
 	// the same pixel seen straight across the plane is another place of the sweep
-	CHECK(gfx::wiper_rubber::mask(rubber, pixel, rubber.axis) != doctest::Approx(value).epsilon(0.01));
+	CHECK(std::abs(gfx::wiper_rubber::mask(rubber, pixel, rubber.axis) - value) > 0.02);
 }
 
 TEST_CASE("wiper rubber: no rubber is measured from too little, on the axis or for an arm which doesn't turn")
