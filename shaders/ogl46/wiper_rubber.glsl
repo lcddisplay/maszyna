@@ -10,30 +10,10 @@ vec3  wr_dv;
 vec3  wr_eye;     // the eye, in the world from the place of the vehicle
 vec2  wr_coord;   // the uv of the pixel
 bool  wr_on;
+vec4  wr_mask;    // the masks of the rubbers at the pixel, worked out once (wiper_rubber_setup)
+vec4  wr_mask_u;  // and their change along u and v of the glass (0 at the edge of a sweep)
+vec4  wr_mask_v;
 
-void wiper_rubber_setup(vec3 pos, vec2 coord)
-{
-    vec3 dp1  = mat3(inv_view) * dFdx(pos);
-    vec3 dp2  = mat3(inv_view) * dFdy(pos);
-    vec2 duv1 = dFdx(coord);
-    vec2 duv2 = dFdy(coord);
-    wr_on = (cab_interior > 0.5) && (cab_interior < 1.5)
-         && ((wiper_rubber[0].w > 0.0) || (wiper_rubber[5].w > 0.0) || (wiper_rubber[10].w > 0.0) || (wiper_rubber[15].w > 0.0));
-    wr_eye   = (camera_hi.xyz - wiper_origin_hi.xyz) + (camera_lo.xyz - wiper_origin_lo.xyz);
-    wr_point = mat3(inv_view) * pos + wr_eye;
-    wr_coord = coord;
-    float det = duv1.x * duv2.y - duv1.y * duv2.x;
-    if (abs(det) < 1e-14)
-    {
-        wr_du = vec3(0.0);
-        wr_dv = vec3(0.0);
-    }
-    else
-    {
-        wr_du = (dp1 * duv2.y - dp2 * duv1.y) / det;
-        wr_dv = (dp2 * duv1.x - dp1 * duv2.x) / det;
-    }
-}
 
 // whether the place q is near the rubber of a blade kept parallel at the turn t (the rubber from inner along run at rest)
 bool wiper_rubber_near(vec2 q, vec2 reach, vec2 inner, vec2 run, float halfwidth, float t)
@@ -132,18 +112,72 @@ float wiper_rubber_mask(int c, vec3 p, vec3 d)
     return max(0.5 - sin(asin(1.0 - 2.0 * t) / 3.0), 0.004);
 }
 
-// the mask of the wipers at a place of the uv near the pixel (the drops read it at their middles)
+// set up once a pixel, at the start of main (the derivatives)
+void wiper_rubber_setup(vec3 pos, vec2 coord)
+{
+    vec3 dp1  = mat3(inv_view) * dFdx(pos);
+    vec3 dp2  = mat3(inv_view) * dFdy(pos);
+    vec2 duv1 = dFdx(coord);
+    vec2 duv2 = dFdy(coord);
+    wr_on = (cab_interior > 0.5) && (cab_interior < 1.5)
+         && ((wiper_rubber[0].w > 0.0) || (wiper_rubber[5].w > 0.0) || (wiper_rubber[10].w > 0.0) || (wiper_rubber[15].w > 0.0));
+    wr_eye   = (camera_hi.xyz - wiper_origin_hi.xyz) + (camera_lo.xyz - wiper_origin_lo.xyz);
+    wr_point = mat3(inv_view) * pos + wr_eye;
+    wr_coord = coord;
+    float det = duv1.x * duv2.y - duv1.y * duv2.x;
+    if (abs(det) < 1e-14)
+    {
+        wr_du = vec3(0.0);
+        wr_dv = vec3(0.0);
+    }
+    else
+    {
+        wr_du = (dp1 * duv2.y - dp2 * duv1.y) / det;
+        wr_dv = (dp2 * duv1.x - dp1 * duv2.x) / det;
+    }
+    // the masks of the rubbers worked out once a pixel, at the pixel and 5 mm away along u and v; the places near the pixel the
+    // drops read (wiper_mask_at) take them from these, without working the rubbers out again
+    wr_mask   = vec4(0.0);
+    wr_mask_u = vec4(0.0);
+    wr_mask_v = vec4(0.0);
+    if (!wr_on)
+        return;
+    float lu = length(wr_du);
+    float lv = length(wr_dv);
+    float hu = (lu > 1e-9) ? 0.005 / lu : 0.0;
+    float hv = (lv > 1e-9) ? 0.005 / lv : 0.0;
+    vec3  pu = wr_point + wr_du * hu;
+    vec3  pv = wr_point + wr_dv * hv;
+    vec3  d0 = normalize(wr_point - wr_eye);
+    vec3  du = normalize(pu - wr_eye);
+    vec3  dv = normalize(pv - wr_eye);
+    for (int c = 0; c < 4; ++c)
+    {
+        if (wiper_rubber[c * 5].w <= 0.0)
+            continue;
+        float m0 = wiper_rubber_mask(c, wr_point, d0);
+        wr_mask[c] = m0;
+        if (m0 <= 0.0)
+            continue;
+        float mu = (hu > 0.0) ? wiper_rubber_mask(c, pu, du) : 0.0;
+        float mv = (hv > 0.0) ? wiper_rubber_mask(c, pv, dv) : 0.0;
+        wr_mask_u[c] = (mu > 0.0) ? (mu - m0) / hu : 0.0;
+        wr_mask_v[c] = (mv > 0.0) ? (mv - m0) / hv : 0.0;
+    }
+}
+
+// the mask of the wipers at a place of the uv near the pixel (the drops read it at their middles): the rubbers from their
+// masks at the pixel and their change (wiper_rubber_setup), the other channels from the texture
 vec4 wiper_mask_at(vec2 co)
 {
     vec4 m = textureLod(wipermask, co, 0.0);
     if (!wr_on)
         return m;
-    vec3 p = wr_point + wr_du * (co.x - wr_coord.x) + wr_dv * (co.y - wr_coord.y);
-    vec3 d = normalize(p - wr_eye);
+    vec2 off = co - wr_coord;
     for (int c = 0; c < 4; ++c)
     {
         if (wiper_rubber[c * 5].w > 0.0)
-            m[c] = wiper_rubber_mask(c, p, d);
+            m[c] = (wr_mask[c] > 0.0) ? clamp(wr_mask[c] + wr_mask_u[c] * off.x + wr_mask_v[c] * off.y, 0.004, 1.0) : 0.0;
     }
     return m;
 }
