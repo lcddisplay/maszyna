@@ -90,7 +90,6 @@ layout(location = 1) out vec4 out_motion;
 layout(binding = 0) uniform sampler2D diffuse;
 layout(binding = 1) uniform sampler2D raindropsatlas;
 layout(binding = 2) uniform sampler2D wipermask;
-#include "wiper_rubber.glsl"
 layout(binding = 3) uniform sampler2D normalmap;
 
 // --- Tuning -----------------------------------------------------------------
@@ -189,7 +188,7 @@ const float WIPER_UNKNOWN = -2.0e9;
 
 float lastCleanTime(vec2 co, out float bugsAt)
 {
-    vec4  m       = wiper_mask_at(co);
+    vec4  m       = textureLod(wipermask, co, 0.0);
     float best    = WIPER_NONE;
     bugsAt        = 0.0;
     bool  unknown = false;
@@ -414,7 +413,6 @@ void bugLayer(float gridSize, float density, uint layerSeed,
 void main()
 {
     // Derivatives first, in uniform control flow (no discard before them).
-    wiper_rubber_setup(f_pos.xyz, f_coord);   // the masks of the rubbers (wiper_rubber.glsl): derivatives, uniform flow
     vec3  Ngl     = normalize(f_normal);
     vec3  dp1     = dFdx(f_pos.xyz);
     vec3  dp2     = dFdy(f_pos.xyz);

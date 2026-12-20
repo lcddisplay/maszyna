@@ -2,6 +2,8 @@
 #include "rendering/common/wiperrubber.h"
 
 #include "gl/ubo.h"
+#include "model/material.h"
+#include "utilities/Logs.h"
 #include "model/Model3d.h"
 #include "physics/vehicle.h"
 #include "rendering/renderer.h"
@@ -11,6 +13,9 @@
 #include "utilities/utilities.h"
 
 #include <glm/gtc/type_ptr.hpp>
+
+#include <cmath>
+#include <format>
 
 namespace gfx::wiper_rubber
 {
@@ -111,6 +116,287 @@ void publish(gl::scene_ubs &Scene, TDynamicObject const *Vehicle, std::array<int
 		block[2] = glm::vec4{glm::vec3{e1}, static_cast<float>(rubber.halfwidth)};
 		block[3] = glm::vec4{static_cast<float>(rubber.inner.x), static_cast<float>(rubber.inner.y), static_cast<float>(rubber.outer.x), static_cast<float>(rubber.outer.y)};
 		block[4] = glm::vec4{static_cast<float>(rubber.reach.x), static_cast<float>(rubber.reach.y), rubber.parallel ? 1.f : 0.f, 0.f};
+	}
+}
+
+namespace
+{
+
+// calls Visit for every submodel of the branch, its children and its siblings
+template <typename Visit> void visit(TSubModel const *Start, Visit &&Visitor)
+{
+	// the model's walk asks for submodels it may change; nothing of them is changed here
+	for (auto *submodel{const_cast<TSubModel *>(Start)}; submodel != nullptr; submodel = submodel->NextGet())
+	{
+		Visitor(static_cast<TSubModel const *>(submodel));
+		visit(submodel->ChildGet(), Visitor);
+	}
+}
+
+// the triangles of a submodel with Material laid into the places of the texels of a mask (Size x Size, model space)
+void lay(TSubModel const *Submodel, std::size_t const Material, int const Size, std::vector<glm::vec4> &Places)
+{
+	if ((Submodel->m_material != static_cast<material_handle>(Material)) || (Submodel->eType != GL_TRIANGLES))
+		return;
+	auto const &vertices{(Submodel->m_geometry.handle != null_handle) ? GfxRenderer->Vertices(Submodel->m_geometry.handle) : Submodel->Vertices};
+	if (vertices.size() < 3)
+		return;
+	gfx::index_array const *indices{nullptr};
+	if ((Submodel->m_geometry.handle != null_handle) && (Submodel->m_geometry.index_count > 0))
+		indices = &GfxRenderer->Indices(Submodel->m_geometry.handle);
+	else if (false == Submodel->Indices.empty())
+		indices = &Submodel->Indices;
+	auto const transform{glm::mat4{rest_transform(Submodel)}};
+	auto const count{(indices != nullptr) ? indices->size() : vertices.size()};
+	for (std::size_t first = 0; first + 2 < count; first += 3)
+	{
+		std::array<glm::vec3, 3> position;
+		std::array<glm::vec2, 3> uv;
+		bool valid{true};
+		for (std::size_t corner = 0; corner < 3; ++corner)
+		{
+			auto const index{(indices != nullptr) ? static_cast<std::size_t>((*indices)[first + corner]) : first + corner};
+			if (index >= vertices.size())
+			{
+				valid = false;
+				break;
+			}
+			position[corner] = glm::vec3{transform * glm::vec4{vertices[index].position, 1.f}};
+			uv[corner] = vertices[index].texture;
+		}
+		if (false == valid)
+			continue;
+		glm::mat2 const uvedges{uv[1] - uv[0], uv[2] - uv[0]};
+		if (std::abs(glm::determinant(uvedges)) < 1e-12f)
+			continue;
+		auto const inverse{glm::inverse(uvedges)};
+		// a triangle laid on a repeat of the texture is taken to the first one (the mask repeats with it)
+		auto const shift{glm::floor((uv[0] + uv[1] + uv[2]) / 3.f)};
+		for (auto &corner : uv)
+			corner -= shift;
+		auto const lower{glm::max(glm::ivec2{glm::floor(glm::min(glm::min(uv[0], uv[1]), uv[2]) * static_cast<float>(Size))} - 1, glm::ivec2{0})};
+		auto const upper{glm::min(glm::ivec2{glm::ceil(glm::max(glm::max(uv[0], uv[1]), uv[2]) * static_cast<float>(Size))} + 1, glm::ivec2{Size - 1})};
+		auto const e1{position[1] - position[0]};
+		auto const e2{position[2] - position[0]};
+		for (int y = lower.y; y <= upper.y; ++y)
+		{
+			for (int x = lower.x; x <= upper.x; ++x)
+			{
+				auto const point{(glm::vec2{static_cast<float>(x), static_cast<float>(y)} + 0.5f) / static_cast<float>(Size)};
+				auto const weights{inverse * (point - uv[0])};
+				// the texels a little past the edges too (a texel out), so the filtering near them takes the glass along
+				auto const margin{1.5f / static_cast<float>(Size) / std::max(std::min(glm::length(uv[1] - uv[0]), glm::length(uv[2] - uv[0])), 1e-6f)};
+				if ((weights.x < -margin) || (weights.y < -margin) || (weights.x + weights.y > 1.f + margin))
+					continue;
+				auto &place{Places[static_cast<std::size_t>(y) * Size + x]};
+				auto const inside{(weights.x >= 0.f) && (weights.y >= 0.f) && (weights.x + weights.y <= 1.f)};
+				// a texel inside the triangle wins over one past the edge of another
+				if ((place.w >= 1.f) && (false == inside))
+					continue;
+				place = glm::vec4{position[0] + e1 * weights.x + e2 * weights.y, inside ? 1.f : 0.5f};
+			}
+		}
+	}
+}
+
+// the encoding of the textures of the masks (sRGB): the mask read by the shaders is linear
+std::uint8_t encoded(double const Value)
+{
+	if (Value <= 0.0)
+		return 0;
+	auto const value{std::clamp(Value, 0.0, 1.0)};
+	auto const srgb{(value <= 0.0031308) ? value * 12.92 : 1.055 * std::pow(value, 1.0 / 2.4) - 0.055};
+	return static_cast<std::uint8_t>(std::clamp(std::lround(srgb * 255.0), 1L, 255L));
+}
+
+} // namespace
+
+masks::~masks()
+{
+	if (m_work.valid())
+		m_work.wait();
+}
+
+void masks::restore()
+{
+	if (m_work.valid())
+		m_work.wait();
+	m_work = {};
+	if (m_material)
+	{
+		for (auto const &glass : m_glasses)
+		{
+			if (auto *material{m_material(glass.material)}; (material != nullptr) && (material->textures[glass.unit] == static_cast<texture_handle>(glass.texture)))
+				material->textures[glass.unit] = static_cast<texture_handle>(glass.original);
+		}
+	}
+	m_glasses.clear();
+}
+
+void masks::release()
+{
+	restore();
+	m_vehicle = nullptr;
+	m_cab = nullptr;
+	m_pending = false;
+}
+
+void masks::build(TDynamicObject const &Vehicle)
+{
+	auto *root{(Vehicle.mdKabina != nullptr) ? Vehicle.mdKabina->GetSMRoot() : nullptr};
+	if ((root == nullptr) || (false == bool(m_material)))
+		return;
+	std::vector<std::pair<std::size_t, TSubModel const *>> materials;
+	visit(root, [this, &materials](TSubModel const *Submodel) {
+		auto const material{static_cast<std::size_t>(Submodel->m_material)};
+		if ((Submodel->m_material == null_handle) || (Submodel->m_material <= 0) || (Submodel->eType != GL_TRIANGLES))
+			return;
+		if (std::ranges::any_of(materials, [material](auto const &Known) { return Known.first == material; }))
+			return;
+		if (auto const *opengl{m_material(material)}; (opengl != nullptr) && (opengl->shader != nullptr) && opengl->shader->texture_conf.contains("wipermask"))
+			materials.emplace_back(material, Submodel);
+	});
+	auto const texels{static_cast<std::size_t>(size) * size};
+	for (auto const &[material, submodel] : materials)
+	{
+		glass item;
+		item.material = material;
+		item.submodel = submodel;
+		auto *opengl{m_material(material)};
+		item.unit = static_cast<std::size_t>(opengl->shader->texture_conf.at("wipermask").id);
+		item.original = static_cast<std::size_t>(opengl->textures[item.unit]);
+		item.places.assign(texels, glm::vec4{0.f});
+		visit(root, [&item](TSubModel const *Submodel) { lay(Submodel, item.material, size, item.places); });
+		item.texture = static_cast<std::size_t>(GfxRenderer->Fetch_Texture(std::format("internal_src:wiper_rubbers_{}_{}", reinterpret_cast<std::uintptr_t>(&Vehicle), material), true));
+		if (item.texture == static_cast<std::size_t>(null_handle))
+			continue;
+		m_glasses.push_back(std::move(item));
+	}
+	if (false == m_glasses.empty())
+		WriteLog(std::format("wiper masks: the masks of {} glasses of the cab from the rubbers of the blades", m_glasses.size()));
+}
+
+void masks::start(TDynamicObject const &Vehicle)
+{
+	glm::dvec3 eye{0.0};
+	auto const seen{driver_eye(Vehicle, eye)};
+	m_eye = eye;
+	m_eyeseen = seen;
+	m_pending = false;
+	// copies for the thread: the places of the glasses stay as they are while the cab is the same, the rubbers are copied
+	std::vector<std::vector<glm::vec4> const *> places;
+	for (auto const &glass : m_glasses)
+		places.push_back(&glass.places);
+	auto const rubbers{m_rubbers};
+	m_work = std::async(std::launch::async, [places, rubbers, eye, seen]() {
+		work result;
+		for (auto const *map : places)
+		{
+			std::vector<std::uint8_t> pixels(map->size() * 4, 0);
+			for (std::size_t texel = 0; texel < map->size(); ++texel)
+			{
+				auto const &place{(*map)[texel]};
+				if (place.w <= 0.f)
+					continue;
+				glm::dvec3 const point{place};
+				for (std::size_t channel = 0; channel < rubbers.size(); ++channel)
+				{
+					auto const &rubber{rubbers[channel]};
+					if (false == rubber.valid)
+						continue;
+					auto const towards{seen ? point - eye : rubber.axis};
+					if (glm::length(towards) < 1e-6)
+						continue;
+					pixels[texel * 4 + channel] = encoded(mask(rubber, point, glm::normalize(towards)));
+				}
+			}
+			result.pixels.push_back(std::move(pixels));
+		}
+		return result;
+	});
+}
+
+void masks::update(TDynamicObject const *Vehicle)
+{
+	if (false == bool(m_material))
+		return;
+	auto const *cab{(Vehicle != nullptr) ? static_cast<void const *>(Vehicle->mdKabina) : nullptr};
+	if ((Vehicle != m_vehicle) || (cab != m_cab))
+	{
+		restore();
+		m_vehicle = Vehicle;
+		m_cab = cab;
+		m_rubbers = {};
+		m_channels.fill(-1);
+		if ((Vehicle == nullptr) || (cab == nullptr))
+			return;
+		// only when every channel which follows a wiper has the rubber of its blade
+		auto const channels{Vehicle->WiperMaskChannels(Vehicle->WiperMaskCab())};
+		bool any{false};
+		bool all{true};
+		for (std::size_t channel = 0; channel < channels.size(); ++channel)
+		{
+			if (channels[channel] < 0)
+				continue;
+			m_rubbers[channel] = of(*Vehicle, channels[channel]);
+			any = any || m_rubbers[channel].valid;
+			all = all && m_rubbers[channel].valid;
+		}
+		if ((false == any) || (false == all))
+			return;
+		m_channels = channels;
+		build(*Vehicle);
+		if (false == m_glasses.empty())
+			start(*Vehicle);
+		return;
+	}
+	if ((Vehicle == nullptr) || m_glasses.empty())
+		return;
+	// the materials of the glasses as the cab has them now (a fresh copy after the weather changed): the mask goes with them
+	for (auto &glass : m_glasses)
+	{
+		if (auto const now{static_cast<std::size_t>(glass.submodel->m_material)}; now != glass.material)
+		{
+			if (auto *old{m_material(glass.material)}; (old != nullptr) && (old->textures[glass.unit] == static_cast<texture_handle>(glass.texture)))
+				old->textures[glass.unit] = static_cast<texture_handle>(glass.original);
+			glass.material = now;
+			if (auto *material{m_material(now)}; material != nullptr)
+			{
+				glass.original = static_cast<std::size_t>(material->textures[glass.unit]);
+				material->textures[glass.unit] = static_cast<texture_handle>(glass.texture);
+			}
+		}
+	}
+	// the driver moved in the cab by a centimetre or more, or the channels follow other wipers: worked out again
+	glm::dvec3 eye{0.0};
+	auto const seen{driver_eye(*Vehicle, eye)};
+	auto const channels{Vehicle->WiperMaskChannels(Vehicle->WiperMaskCab())};
+	if ((seen != m_eyeseen) || (seen && (glm::distance(eye, m_eye) >= 0.01)) || (channels != m_channels))
+		m_pending = true;
+	if (m_work.valid() && (m_work.wait_for(std::chrono::seconds(0)) == std::future_status::ready))
+	{
+		auto const result{m_work.get()};
+		for (std::size_t index = 0; (index < m_glasses.size()) && (index < result.pixels.size()); ++index)
+		{
+			auto &glass{m_glasses[index]};
+			GfxRenderer->Texture(static_cast<texture_handle>(glass.texture)).update_from_memory(size, size, result.pixels[index].data());
+			if (auto *material{m_material(glass.material)}; (material != nullptr) && (material->textures[glass.unit] != static_cast<texture_handle>(glass.texture)))
+			{
+				glass.original = static_cast<std::size_t>(material->textures[glass.unit]);
+				material->textures[glass.unit] = static_cast<texture_handle>(glass.texture);
+			}
+		}
+	}
+	if (m_pending && (false == m_work.valid()))
+	{
+		if (channels != m_channels)
+		{
+			// other wipers: their rubbers
+			m_channels = channels;
+			for (std::size_t channel = 0; channel < channels.size(); ++channel)
+				m_rubbers[channel] = (channels[channel] >= 0) ? of(*Vehicle, channels[channel]) : shape{};
+		}
+		start(*Vehicle);
 	}
 }
 

@@ -2,6 +2,9 @@
 
 #include <algorithm>
 #include <array>
+#include <functional>
+#include <future>
+#include <memory>
 #include <cmath>
 #include <vector>
 
@@ -14,6 +17,8 @@
 // cab of the vehicle, whatever the cabs are placed at, and seen from the eye: the rubber lies on the outer glass, the glass of the
 // cab is drawn inside it, so the place a pixel of the glass shows is where the ray from the eye through it meets the rubber
 class TDynamicObject;
+class TSubModel;
+struct opengl_material;
 namespace gl
 {
 struct scene_ubs;
@@ -247,5 +252,63 @@ bool driver_eye(TDynamicObject const &Vehicle, glm::dvec3 &Eye);
 // the rubbers of the wipers each channel of the masks follows (Channels, TDynamicObject::WiperMaskChannels()) put in the scene
 // block for the glasses of the cab of Vehicle (gl::scene_ubs::wiper_rubber), none without the vehicle or the rubbers
 void publish(gl::scene_ubs &Scene, TDynamicObject const *Vehicle, std::array<int, 4> const &Channels);
+
+// the masks of the wipers of the glasses of the cab of the train worked out from the rubbers, seen from the place of the driver in
+// the cab: once when the cab is taken, again when the driver moves in it (the keys moving the camera in the cab), into textures of
+// their own which the materials of the glasses read in place of their textures of the mask (wipermask) while the cab is the
+// train's. for every material of the cab with a mask of the wipers (the rain, the insects, the snow) whose channels which follow
+// a wiper all have the rubber of its blade; the others keep their textures. worked out on a thread of its own, so moving in the
+// cab doesn't stop the frames
+class masks
+{
+  public:
+	// the materials of the manager of the renderer
+	using material_access = std::function<opengl_material *(std::size_t)>;
+	static constexpr int size{1024}; // the texels of a mask across and down
+
+	masks() = default;
+	~masks();
+	masks(masks const &) = delete;
+	masks &operator=(masks const &) = delete;
+
+	void set_host(material_access Host)
+	{
+		m_material = std::move(Host);
+	}
+	// once a frame, before the passes: Vehicle the vehicle of the train whose cab is seen from inside (null: none)
+	void update(TDynamicObject const *Vehicle);
+	// the textures of the masks given back to the materials, the glasses forgotten
+	void release();
+
+  private:
+	struct glass
+	{
+		std::size_t material{0}; // the material of the glass as the cab has it now
+		TSubModel const *submodel{nullptr}; // a piece of the glass, for the material it has (a fresh copy after the weather changed)
+		std::size_t unit{0}; // the unit of the texture of the mask
+		std::size_t original{0}; // the texture of the mask of the material
+		std::size_t texture{0}; // the mask worked out
+		std::vector<glm::vec4> places; // where each texel of the mask lies in the model (w 1 on the glass)
+	};
+	struct work
+	{
+		std::vector<std::vector<std::uint8_t>> pixels; // the masks of the glasses, RGBA, the bottom row first
+	};
+
+	void build(TDynamicObject const &Vehicle);
+	void start(TDynamicObject const &Vehicle);
+	void restore();
+
+	material_access m_material;
+	TDynamicObject const *m_vehicle{nullptr};
+	void const *m_cab{nullptr};
+	std::vector<glass> m_glasses;
+	std::array<shape, 4> m_rubbers{};
+	std::array<int, 4> m_channels{-1, -1, -1, -1};
+	glm::dvec3 m_eye{0.0};
+	bool m_eyeseen{false};
+	bool m_pending{false}; // the eye or the channels changed while a mask was being worked out
+	std::future<work> m_work;
+};
 
 } // namespace gfx::wiper_rubber

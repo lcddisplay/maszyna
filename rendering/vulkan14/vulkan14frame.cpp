@@ -1775,19 +1775,19 @@ void vulkan14_renderer::render_viewport(std::size_t const Index)
 			// w: the cells of the rain worked out in this frame (render_scene(), before the viewports), the glasses read them only then
 			scene_ubs.rain_state = glm::vec4{static_cast<float>(m_wiperrain), static_cast<float>(m_glasswet), static_cast<float>(fill_rate), scene.water.rain_cells_valid() ? 1.f : 0.f};
 		}
+		// the masks of the wipers of the glasses of the cab of the train from the rubbers of the blades, seen from the place of the
+		// driver (worked out again when the driver moves in the cab)
+		m_wipermasks.update(((false == FreeFlyModeFlag) && Global.render_cab && (simulation::Train != nullptr)) ? simulation::Train->Dynamic() : nullptr);
 		if (owner != nullptr)
 		{
 			// the blades for the glasses: the rain where they went, their places, the moments they left their ends
 			// the blades seen from the cab the masks are read in: with CabWipers the one the crew is in, else as the insects take it
 			auto const maskcab{owner->WiperMaskByCab() ? owner->WiperMaskCab() : gfx::GlassInsects::Cab(owner->ActiveCab(), owner->OccupiedCab())};
 			m_glassinsects.Blades(scene_ubs, owner->dWiperPos, owner->wiperDirection, maskcab, owner->WiperMaskChannels(maskcab != 0 ? maskcab : 1), static_cast<float>(m_wiperrain));
-			// the masks of the glasses of its cab from the rubbers of the blades, where the model has them (wiper_rubber.glsl)
-			gfx::wiper_rubber::publish(scene_ubs, owner, owner->WiperMaskChannels(maskcab != 0 ? maskcab : 1));
 		}
 		else
 		{
 			scene_ubs.wiper_pos = glm::vec4{0.};
-			gfx::wiper_rubber::publish(scene_ubs, nullptr, {});
 		}
 	}
 	// the stages after D: no contact shadows, no cascades fitted to the depth, no shadow maps of headlights
