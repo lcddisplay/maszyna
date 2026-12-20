@@ -176,6 +176,14 @@ class TTrain {
     universal_drag::direction universal_drag_direction( int const Index ) const;
     // the position universal control Index is set to, from 0 to 1
     float universal_position( int const Index ) const;
+    // the direction the mouse drags the handle on the drive of Wiper in (drag: of its wiperNdrive:), none if the handle is
+    // only held; and the position of the wiper the drag starts from, 0 parked .. 1 at the far end
+    universal_drag::direction wiper_handle_drag_direction( int const Wiper ) const;
+    float wiper_handle_position( int const Wiper ) const;
+    // the direction the mouse drags the knob of the reducer of Wiper in (drag: of its wiperNreducer:), none if it is only
+    // turned while held; and its setting, 0 closed .. 1 its full outlet
+    universal_drag::direction wiper_reducer_drag_direction( int const Wiper ) const;
+    float wiper_reducer_setting( int const Wiper ) const;
     void UpdateCab();
     bool Update( double const Deltatime );
     // the editor, where the train isn't updated (the lights of the model window, the keys of the game in the view of the cab): the
@@ -230,6 +238,8 @@ class TTrain {
     void updateBrakeControllers();
     void updateCabSwitches( bool const lowvoltagepower );
     void updateWiperGauges();
+    // the knobs of the reducers of the wipers turned for as long as they are held (wiperNreducerincrease / decrease)
+    void turnWiperReducers(double dt);
     void stepWiperSwitch(int wiper, int delta);
     void updateHeatingAndInstrumentLights();
     void updateButtons();
@@ -322,6 +332,10 @@ class TTrain {
 	static void OnCommand_wiperownswitchdecrease(TTrain *Train, command_data const &Command);
 	static void OnCommand_wipercutofftoggle(TTrain *Train, command_data const &Command);
 	static void OnCommand_wiperhandle(TTrain *Train, command_data const &Command);
+	static void OnCommand_wiperhandleset(TTrain *Train, command_data const &Command);
+	static void OnCommand_wiperreducerincrease(TTrain *Train, command_data const &Command);
+	static void OnCommand_wiperreducerdecrease(TTrain *Train, command_data const &Command);
+	static void OnCommand_wiperreducerset(TTrain *Train, command_data const &Command);
     static void OnCommand_aidriverenable( TTrain *Train, command_data const &Command );
     static void OnCommand_aidriverdisable( TTrain *Train, command_data const &Command );
     static void OnCommand_jointcontrollerset( TTrain *Train, command_data const &Command );
@@ -683,6 +697,8 @@ public: // reszta może by?publiczna
     TGauge ggWiperSw; // przelacznik wycieraczek
     std::array<TGauge, physics::Wipers::controlCount> wiperSwitchGauges; // wiperN_sw: the switches of the wipers of their own
     std::array<TGauge, physics::Wipers::controlCount> wiperCutOffGauges; // wiperNcutoff_sw: the cut-off valves of the wipers
+    std::array<TGauge, physics::Wipers::controlCount> wiperReducerGauges; // wiperNreducer: the knobs of the reducer valves of pneumatic wipers
+    std::array<int, physics::Wipers::controlCount> wiperReducerChanges{}; // the way each knob is turned: 1 open, -1 close, 0 let go
     std::array<TGauge, physics::Wipers::controlCount> wiperDriveGauges; // wiperNdrive: the handles on the drives of the wipers
 
     TGauge ggMaxCurrentCtrl;

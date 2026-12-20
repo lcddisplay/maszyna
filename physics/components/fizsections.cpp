@@ -1850,6 +1850,7 @@ void physics::Vehicle::LoadFIZ_WiperList(std::string const &Input)
 		config.control = control == "Single" ? WiperControl::single : WiperControl::common;
 	}
 	extract_value(config.minPressure, "MinPress", Input, "");
+	extract_value(config.reducerMaxPressure, "ReducerMax", Input, "");
 	// a stroke by hand takes some time: without it the arm would jump, or go the wrong way and never come back
 	if (double manualTime{0.0}; extract_value(manualTime, "ManualTime", Input, "") && manualTime > 0.0)
 	{

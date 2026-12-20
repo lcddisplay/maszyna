@@ -81,6 +81,10 @@ class Wipers
 		WiperControl control{WiperControl::common}; // Control=Common|Single
 		double minPressure{0.0}; // MinPress: of the main reservoir a pneumatic wiper works above [bar]
 		double manualStrokeTime{1.0}; // ManualTime: of one stroke of a pneumatic wiper moved by its handle [s]
+		// ReducerMax: the outlet of the reducer valves of pneumatic wipers, one for each wiper, at the full setting of its knob
+		// [bar], 0 none. with them the wipers work on the air of their reducers, and their strokes take as long as their rows
+		// say at the full setting, longer as the pressure over MinPress falls (Wipers::StrokeSlowdown())
+		double reducerMaxPressure{0.0};
 	};
 	Config config;
 
@@ -110,6 +114,21 @@ class Wipers
 	// the handle on the drive of a pneumatic wiper held: it strokes out and back while held, and ends the stroke it is on
 	// when let go. only a pneumatic wiper whose air doesn't drive it now moves by hand
 	void HoldHandle(int wiper, bool state) { handleHeld[wiper] = state; }
+	// the handle dragged with the mouse (drag: of its wiperNdrive: in the .mmd) towards the given position, 0 parked .. 1 at
+	// the far end: the wiper follows it no faster than a stroke in ManualTime, and stays where the handle is let go (nullopt).
+	// as the handle held, it moves only a pneumatic wiper whose air doesn't drive it now
+	void DragHandle(int wiper, std::optional<double> position) { handleDrag[wiper] = position; }
+	// the reducer valves of pneumatic wipers (ReducerMax), one for each wiper, set by its knob from 0 (closed) to 1 (its full
+	// outlet); a wiper past the knobs (controlCount) goes on a reducer open fully
+	bool HasReducer() const { return config.drive == WiperDrive::pneumatic && config.reducerMaxPressure > 0.0; }
+	double ReducerSetting(int wiper) const { return wiper < controlCount ? reducerSettings[wiper] : 1.0; }
+	void SetReducer(int wiper, double const setting) { reducerSettings[wiper] = std::clamp(setting, 0.0, 1.0); }
+	// the pressure the air drives a pneumatic wiper with [bar]: of the main reservoir, through its reducer where there is one
+	double DrivePressure(int wiper, double mainReservoirPressure) const;
+	// how many times longer than its row says a stroke of a pneumatic wiper takes at the given pressure of its air: 1 without
+	// a reducer, or at its full outlet; 0 when the air doesn't move the wipers
+	double StrokeSlowdown(double pressure) const;
+	static constexpr double slowestStroke{10.0}; // the slowest stroke of a wiper on the air of a reducer, times the stroke of its row
 
 	// the step of the arms, by dt [s]; returns what each did
 	std::vector<WiperMotion> const &Update(WiperSupply const &supply, double dt);
@@ -120,8 +139,9 @@ class Wipers
 		int selector{0};
 		std::array<int, controlCount> selectors{};
 		std::array<bool, controlCount> cutOff{};
+		std::array<double, controlCount> reducerSettings{1.0, 1.0, 1.0, 1.0};
 	};
-	Snapshot TakeSnapshot() const { return {selector, selectors, cutOff}; }
+	Snapshot TakeSnapshot() const { return {selector, selectors, cutOff, reducerSettings}; }
 	void RestoreSnapshot(Snapshot const &state);
 
   private:
@@ -143,9 +163,11 @@ class Wipers
 
 	int currentPosition(int wiper) const { return HasOwnSwitch(wiper) ? selectors[wiper] : selector; }
 	int lastPosition() const { return std::max(config.positions - 1, 0); }
-	bool isActive(int wiper, WiperSupply const &supply) const;
-	WiperMotion stepDriven(Arm &arm, int wiper, bool active, double dt) const;
+	bool isActive(int wiper, WiperSupply const &supply, double slowdown) const;
+	double stallPressure() const;
+	WiperMotion stepDriven(Arm &arm, int wiper, bool active, double dt, double slowdown) const;
 	void stepByHand(Arm &arm, bool held, double dt) const;
+	void stepDragged(Arm &arm, double target, double dt) const;
 
 	std::vector<Arm> arms;
 	std::vector<WiperMotion> motions;
@@ -153,6 +175,8 @@ class Wipers
 	std::array<int, controlCount> selectors{};
 	std::array<bool, controlCount> cutOff{};
 	std::array<bool, controlCount> handleHeld{};
+	std::array<std::optional<double>, controlCount> handleDrag{};
+	std::array<double, controlCount> reducerSettings{1.0, 1.0, 1.0, 1.0};
 };
 
 } // namespace physics
