@@ -1,0 +1,40 @@
+# the test branch test/wiper-dynamic-mask: the Windows AVX2 build of a run of local_exe.yml (whose packing stopped at the build
+# without AVX2 a manual run makes) published as the rolling download of the branch, without building again
+name: Publish test build
+
+on:
+  push:
+    branches:
+      - test/wiper-dynamic-mask
+    paths:
+      - .github/workflows/publish_test_artifact.yml
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      RUN_ID: "50666421866"
+    steps:
+      - name: Download the Windows build (AVX2)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: maszyna-windows-x64-avx2-RelWithDebInfo
+          path: dist/maszyna-windows-x64
+          run-id: ${{ env.RUN_ID }}
+          github-token: ${{ github.token }}
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          (cd dist/maszyna-windows-x64 && zip -qr9 ../maszyna-windows-x64.zip .)
+          tag="build-test-wiper-dynamic-mask"
+          gh release delete "$tag" --yes --cleanup-tag || true
+          gh release create "$tag" dist/maszyna-windows-x64.zip --target "$SHA" --prerelease --latest=false \
+            --title "Build: test/wiper-dynamic-mask" --notes "Test build of the branch test/wiper-dynamic-mask (run $RUN_ID)."
