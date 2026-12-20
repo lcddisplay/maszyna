@@ -3,6 +3,7 @@
 
 #include "gl/ubo.h"
 #include "model/Model3d.h"
+#include "physics/vehicle.h"
 #include "rendering/renderer.h"
 #include "vehicle/DynObj.h"
 
