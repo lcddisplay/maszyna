@@ -296,9 +296,12 @@ namespace gl
         // the place in the world the rubbers are given from (the vehicle), as camera_hi and camera_lo
         glm::vec4 wiper_origin_hi{0.f};
         glm::vec4 wiper_origin_lo{0.f};
+        // the eye the masks of the rubbers are seen from: the place of the driver in the cab (TTrain::pMechOffset, without the shake
+        // of the camera) in the world from wiper_origin, w 1; w 0: the camera of the pass
+        glm::vec4 wiper_eye{0.f};
     };
 
-    static_assert(sizeof(scene_ubs) == 1472 + 352 + 16 * WIPER_PASS_BUCKETS + 80 * MAX_HEADLIGHT_SHADOWS + 96 * MAX_CAB_PROBE_LAMPS, "bad size of ubs");
+    static_assert(sizeof(scene_ubs) == 1472 + 368 + 16 * WIPER_PASS_BUCKETS + 80 * MAX_HEADLIGHT_SHADOWS + 96 * MAX_CAB_PROBE_LAMPS, "bad size of ubs");
 
     // the bucket of scene_ubs::wiper_rain_pass a place of a blade (dWiperPos, 0 .. 1) falls in
     inline std::size_t wiper_pass_bucket(double const Position)

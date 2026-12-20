@@ -448,6 +448,8 @@ layout(std140, binding = SCENE_UBO_BINDING) uniform scene_ubo
     vec4 wiper_rubber[20];
     vec4 wiper_origin_hi;
     vec4 wiper_origin_lo;
+    // the eye the masks of the rubbers are seen from (the place of the driver in the cab, from wiper_origin), w 1; w 0: the camera
+    vec4 wiper_eye;
 };
 
 #ifdef STAGE_VERTEX

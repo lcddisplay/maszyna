@@ -240,6 +240,10 @@ inline double mask(shape const &Rubber, glm::dvec3 const &Point, glm::dvec3 cons
 // the rubber of wiper Wiper of the vehicle, as its model has it at rest (not valid without one)
 shape of(TDynamicObject const &Vehicle, int Wiper);
 
+// the eye the masks of the rubbers of Vehicle are seen from: the place of the driver in its cab (TTrain::pMechOffset, model space;
+// it moves only when the driver moves in the cab), false when the camera isn't in its cab
+bool driver_eye(TDynamicObject const &Vehicle, glm::dvec3 &Eye);
+
 // the rubbers of the wipers each channel of the masks follows (Channels, TDynamicObject::WiperMaskChannels()) put in the scene
 // block for the glasses of the cab of Vehicle (gl::scene_ubs::wiper_rubber), none without the vehicle or the rubbers
 void publish(gl::scene_ubs &Scene, TDynamicObject const *Vehicle, std::array<int, 4> const &Channels);

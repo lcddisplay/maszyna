@@ -6,6 +6,9 @@
 #include "physics/vehicle.h"
 #include "rendering/renderer.h"
 #include "vehicle/DynObj.h"
+#include "vehicle/Train.h"
+#include "simulation/simulation.h"
+#include "utilities/utilities.h"
 
 #include <glm/gtc/type_ptr.hpp>
 
@@ -60,6 +63,14 @@ shape of(TDynamicObject const &Vehicle, int const Wiper)
 	return measure(points, rest_transform(arm), Vehicle.physics->wipers.Angle(Wiper));
 }
 
+bool driver_eye(TDynamicObject const &Vehicle, glm::dvec3 &Eye)
+{
+	if (FreeFlyModeFlag || (simulation::Train == nullptr) || (simulation::Train->Dynamic() != &Vehicle))
+		return false;
+	Eye = simulation::Train->pMechOffset;
+	return true;
+}
+
 void publish(gl::scene_ubs &Scene, TDynamicObject const *Vehicle, std::array<int, 4> const &Channels)
 {
 	for (auto &value : Scene.wiper_rubber)
@@ -73,6 +84,9 @@ void publish(gl::scene_ubs &Scene, TDynamicObject const *Vehicle, std::array<int
 	Scene.wiper_origin_lo = glm::vec4{glm::vec3{origin - high}, 0.f};
 	auto const &model{Vehicle->mMatrix};
 	auto const turn{glm::dmat3{model}};
+	Scene.wiper_eye = glm::vec4{0.f};
+	if (glm::dvec3 eye; driver_eye(*Vehicle, eye))
+		Scene.wiper_eye = glm::vec4{glm::vec3{glm::dvec3{model * glm::dvec4{eye, 1.0}}}, 1.f};
 	for (std::size_t channel = 0; channel < Channels.size(); ++channel)
 	{
 		auto const rubber{of(*Vehicle, Channels[channel])};

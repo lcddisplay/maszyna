@@ -251,6 +251,29 @@ void windscreen_water::rasterize(TSubModel const *Submodel, material_handle cons
 	}
 }
 
+void windscreen_water::blades_from_rubbers(glass &Glass, glm::dvec3 const *Eye)
+{
+	auto const texels{Glass.places.size()};
+	Glass.blades.assign(texels, glm::vec4{0.f});
+	for (std::size_t texel = 0; texel < texels; ++texel)
+	{
+		if (Glass.places[texel].w <= 0.f)
+			continue;
+		glm::dvec3 const place{Glass.places[texel]};
+		for (std::size_t channel = 0; channel < Glass.rubbers.size(); ++channel)
+		{
+			auto const &rubber{Glass.rubbers[channel]};
+			if (false == rubber.valid)
+				continue;
+			// seen from the eye, or across the plane of the sweep without one
+			auto const towards{(Eye != nullptr) ? place - *Eye : rubber.axis};
+			if (glm::length(towards) < 1e-6)
+				continue;
+			Glass.blades[texel][static_cast<glm::length_t>(channel)] = static_cast<float>(gfx::wiper_rubber::mask(rubber, place, glm::normalize(towards)));
+		}
+	}
+}
+
 void windscreen_water::build(TModel3d &Cab)
 {
 	auto *root{Cab.GetSMRoot()};
@@ -315,36 +338,34 @@ void windscreen_water::build(TModel3d &Cab)
 		auto const *opengl{m_host.material(material)};
 		glass.snow = is_snow_glass(opengl);
 		glass.mask = opengl->textures[opengl->shader->texture_conf.at("wipermask").id];
-		// the mask from the rubbers of the blades, when every channel which follows a wiper has the rubber of its blade (the glass
-		// as it is, without the eye: across the plane of the sweep)
+		// the mask from the rubbers of the blades, when every channel which follows a wiper has the rubber of its blade: seen from
+		// the place of the driver in the cab (worked out again when the driver moves, update())
 		if (m_vehicle != nullptr)
 		{
 			auto const channels{m_vehicle->WiperMaskChannels(m_vehicle->WiperMaskCab())};
-			std::array<gfx::wiper_rubber::shape, 4> rubbers;
 			bool any{false};
 			bool all{true};
 			for (std::size_t channel = 0; channel < channels.size(); ++channel)
 			{
 				if (channels[channel] < 0)
 					continue;
-				rubbers[channel] = gfx::wiper_rubber::of(*m_vehicle, channels[channel]);
-				any = any || rubbers[channel].valid;
-				all = all && rubbers[channel].valid;
+				glass.rubbers[channel] = gfx::wiper_rubber::of(*m_vehicle, channels[channel]);
+				any = any || glass.rubbers[channel].valid;
+				all = all && glass.rubbers[channel].valid;
 			}
 			if (any && all)
 			{
-				glass.blades.assign(texels, glm::vec4{0.f});
+				glass.places.assign(texels, glm::vec4{0.f});
 				for (std::size_t texel = 0; texel < texels; ++texel)
 				{
-					if (axes[texel * 2].w <= 0.f)
-						continue;
-					glm::dvec3 const place{places[texel]};
-					for (std::size_t channel = 0; channel < rubbers.size(); ++channel)
-					{
-						if (rubbers[channel].valid)
-							glass.blades[texel][static_cast<glm::length_t>(channel)] = static_cast<float>(gfx::wiper_rubber::mask(rubbers[channel], place, rubbers[channel].axis));
-					}
+					if (axes[texel * 2].w > 0.f)
+						glass.places[texel] = glm::vec4{places[texel], 1.f};
 				}
+				glm::dvec3 eye;
+				auto const seen{gfx::wiper_rubber::driver_eye(*m_vehicle, eye)};
+				blades_from_rubbers(glass, seen ? &eye : nullptr);
+				m_eye = eye;
+				m_eyeseen = seen;
 				WriteLog("windscreen water: the mask of the wipers of a glass from the rubbers of the blades");
 			}
 		}
@@ -475,6 +496,26 @@ void windscreen_water::update(double const Seconds)
 	auto const snow{Global.Weather == "snow:"};
 	auto const fall{snow ? SNOW_FALL : RAIN_FALL};
 
+	// the masks from the rubbers seen from the place of the driver: worked out again when the driver moved in the cab (the keys
+	// which move the camera in it), by a centimetre or more, at most four times a second while the driver moves
+	if (glm::dvec3 eye; std::ranges::any_of(m_glasses.begin(), m_glasses.begin() + m_glasscount, [](auto const &Glass) { return false == Glass.places.empty(); }))
+	{
+		auto const seen{gfx::wiper_rubber::driver_eye(*vehicle, eye)};
+		if (((seen != m_eyeseen) || (seen && (glm::distance(eye, m_eye) >= 0.01))) && (m_time - m_eyetime >= 0.25))
+		{
+			for (std::size_t slot = 0; slot < m_glasscount; ++slot)
+			{
+				auto &glass{m_glasses[slot]};
+				if (glass.places.empty())
+					continue;
+				blades_from_rubbers(glass, seen ? &eye : nullptr);
+				glass.baked = false;
+			}
+			m_eye = eye;
+			m_eyeseen = seen;
+			m_eyetime = m_time;
+		}
+	}
 	// the masks of the wipers baked into the maps once the textures are there
 	for (std::size_t slot = 0; slot < m_glasscount; ++slot)
 	{

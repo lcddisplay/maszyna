@@ -7,7 +7,7 @@
 vec3  wr_point;   // the pixel, in the world from the place of the vehicle
 vec3  wr_du;      // the change of the place along u and v of the glass
 vec3  wr_dv;
-vec3  wr_eye;     // the eye, in the world from the place of the vehicle
+vec3  wr_eye;     // the eye the masks are seen from, in the world from the place of the vehicle
 vec2  wr_coord;   // the uv of the pixel
 bool  wr_on;
 vec4  wr_mask;    // the masks of the rubbers at the pixel, worked out once (wiper_rubber_setup)
@@ -121,8 +121,11 @@ void wiper_rubber_setup(vec3 pos, vec2 coord)
 	vec2 duv2 = dFdy(coord);
 	wr_on = (cab_interior > 0.5) && (cab_interior < 1.5)
 		 && ((wiper_rubber[0].w > 0.0) || (wiper_rubber[5].w > 0.0) || (wiper_rubber[10].w > 0.0) || (wiper_rubber[15].w > 0.0));
-	wr_eye   = (camera_hi.xyz - wiper_origin_hi.xyz) + (camera_lo.xyz - wiper_origin_lo.xyz);
-	wr_point = mat3(inv_view) * pos + wr_eye;
+	// the pixel from the camera; the eye the masks are seen from the place of the driver in the cab (wiper_eye: the masks change
+	// only when the driver moves in the cab, not with the shake of the camera), else the camera
+	vec3 camera = (camera_hi.xyz - wiper_origin_hi.xyz) + (camera_lo.xyz - wiper_origin_lo.xyz);
+	wr_point = mat3(inv_view) * pos + camera;
+	wr_eye   = (wiper_eye.w > 0.5) ? wiper_eye.xyz : camera;
 	wr_coord = coord;
 	float det = duv1.x * duv2.y - duv1.y * duv2.x;
 	if (abs(det) < 1e-14)
@@ -180,52 +183,4 @@ vec4 wiper_mask_at(vec2 co)
 			m[c] = (wr_mask[c] > 0.0) ? clamp(wr_mask[c] + wr_mask_u[c] * off.x + wr_mask_v[c] * off.y, 0.004, 1.0) : 0.0;
 	}
 	return m;
-}
-
-// the place of the uv of the glass the eye sees at the rubbers through the pixel: where the ray from the eye through the pixel
-// meets the plane of the sweep of the nearest rubber, taken back across that plane onto the glass (as the masks of the
-// simulation, the snow and the water, are worked out: across the plane of the sweep). the glasses which keep what the blades
-// left in a map of their uv (mat_snow_windscreen) read it there, so the blades wipe where they are seen; f_coord elsewhere
-vec2 wiper_rubber_seen(vec2 coord)
-{
-	if (!wr_on)
-		return coord;
-	int   nearest = -1;
-	float best    = 1e9;
-	for (int c = 0; c < 4; ++c)
-	{
-		if (wiper_rubber[c * 5].w <= 0.0)
-			continue;
-		float far = length(wr_point - wiper_rubber[c * 5].xyz);
-		if (far < best)
-		{
-			best = far;
-			nearest = c;
-		}
-	}
-	if (nearest < 0)
-		return coord;
-	vec3  axis  = wiper_rubber[nearest * 5 + 1].xyz;
-	vec3  plane = wiper_rubber[nearest * 5].xyz + axis * wiper_rubber[nearest * 5 + 1].w;
-	vec3  d     = normalize(wr_point - wr_eye);
-	float towards = dot(d, axis);
-	vec3  normal  = cross(wr_du, wr_dv);
-	if ((abs(towards) < 1e-3) || (dot(normal, normal) < 1e-20))
-		return coord;
-	normal = normalize(normal);
-	vec3  hit  = wr_point + d * (dot(plane - wr_point, axis) / towards);
-	float across = dot(axis, normal);
-	if (abs(across) < 1e-3)
-		return coord;
-	vec3  back = hit - axis * (dot(hit - wr_point, normal) / across) - wr_point;
-	// the shift along the glass in its uv: the least squares of du u + dv v = back
-	float aa = dot(wr_du, wr_du);
-	float ab = dot(wr_du, wr_dv);
-	float bb = dot(wr_dv, wr_dv);
-	float det = aa * bb - ab * ab;
-	if (abs(det) < 1e-20)
-		return coord;
-	float bu = dot(wr_du, back);
-	float bv = dot(wr_dv, back);
-	return coord + vec2(bb * bu - ab * bv, aa * bv - ab * bu) / det;
 }

@@ -9,6 +9,8 @@ http://mozilla.org/MPL/2.0/.
 
 #pragma once
 
+#include "rendering/common/wiperrubber.h"
+
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -102,6 +104,8 @@ class windscreen_water
 		TSubModel *submodel{nullptr}; // the first piece of the glass in the cab, for the material it has now
 		texture_handle mask{null_handle};
 		std::vector<glm::vec4> blades; // the mask from the rubbers of the blades, a texel of the map each (empty: the texture is baked)
+		std::vector<glm::vec4> places; // where each texel of the map lies in the model (w 1 on the glass), for the mask from the rubbers
+		std::array<gfx::wiper_rubber::shape, 4> rubbers{}; // the rubbers of the channels of the mask
 		float densest{0.f}; // the most metres squared a unit of the uv holds
 		float area{0.f}; // metres squared of the glass
 		double landings{0.0}; // the share of a landing left over from the steps before
@@ -113,6 +117,8 @@ class windscreen_water
 	void build(TModel3d &Cab);
 	// the triangles of a glass laid into its map; Inside: a point inside the cab; Places: where each texel of the map lies in the
 	// model (when given)
+	// the mask of the wipers of Glass from its rubbers, seen from Eye (model space; null: across the plane of the sweep)
+	void blades_from_rubbers(glass &Glass, glm::dvec3 const *Eye);
 	void rasterize(TSubModel const *Submodel, material_handle Material, glm::vec3 const &Inside, std::vector<glm::vec4> &Axes, std::vector<glm::vec3> *Places = nullptr) const;
 	// the slots given to the materials of the glasses (every frame: a material made anew takes its default params)
 	void assign(bool Assigned);
@@ -141,6 +147,9 @@ class windscreen_water
 	std::array<int, gl::WATER_SLOTS> m_logged{-1, -1, -1, -1}; // what the log last said of each glass (baked, snow, the shader, simulated)
 	int m_layerlogged{-1}; // what the log last said of the layer of the snow
 	glm::vec4 m_bladesbefore{-1.f};
+	glm::dvec3 m_eye{0.0}; // the place of the driver the masks from the rubbers were worked out from
+	bool m_eyeseen{false};
+	double m_eyetime{-1.0e9}; // when they were
 	double m_time{0.0}; // seconds the simulation runs
 	std::uint32_t m_step{0};
 	std::uint32_t m_tries{0}; // landings tried in the last step, all glasses

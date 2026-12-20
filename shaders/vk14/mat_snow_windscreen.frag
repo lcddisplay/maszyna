@@ -71,7 +71,6 @@ layout(location = 1) out vec4 out_motion;
 layout(set = MATERIAL_SET, binding = MATERIAL_TEXTURE_FIRST + 0) uniform sampler2D diffuse;
 layout(set = MATERIAL_SET, binding = MATERIAL_TEXTURE_FIRST + 1) uniform sampler2D raindropsatlas;
 layout(set = MATERIAL_SET, binding = MATERIAL_TEXTURE_FIRST + 2) uniform sampler2D wipermask;
-#include "wiper_rubber.glsl"
 layout(set = MATERIAL_SET, binding = MATERIAL_TEXTURE_FIRST + 3) uniform sampler2D normalmap;
 // the picture of the snow of the glass with the layer (water_snowbake.comp)
 layout(set = PASS_SET, binding = WATER_SNOW_BAKE_TEX) uniform sampler2DArray snow_bake;
@@ -82,8 +81,6 @@ layout(set = PASS_SET, binding = WATER_SNOW_RELIEF_TEX) uniform sampler2D snow_r
 void main()
 {
     // Derivatives first, in uniform control flow (no discard before them).
-    wiper_rubber_setup(f_pos.xyz, f_coord);   // the rubbers of the blades (wiper_rubber.glsl): derivatives, uniform flow
-    vec2  snCoord = wiper_rubber_seen(f_coord);   // the snow where the eye sees the rubbers through the pixel
     vec3  Ngl     = normalize(f_normal);
     vec3  dp1     = dFdx(f_pos.xyz);
     vec3  dp2     = dFdy(f_pos.xyz);
@@ -120,7 +117,7 @@ void main()
         vec4 rect;
         uvec2 layer;
         water_layer_rect(uint(snSlot), rect, layer);
-        vec2 inLayer = (snCoord - rect.xy) / max(rect.zw, vec2(1e-6));
+        vec2 inLayer = (f_coord - rect.xy) / max(rect.zw, vec2(1e-6));
         if ((layer.x > 0u) && (layer.y > 0u) && all(greaterThan(rect.zw, vec2(0.0))) && all(greaterThanEqual(inLayer, vec2(0.0))) && all(lessThan(inLayer, vec2(1.0))))
         {
             vec2 toBake = vec2(snBakeSize(layer)) / vec2(WATER_BAKE_WIDTH, WATER_BAKE_HEIGHT);
@@ -134,8 +131,8 @@ void main()
         else
         {
             vec2 span;
-            snSpan(uint(snSlot), snCoord, span);
-            laid = snCompose(snCoord, span, pixelUV);
+            snSpan(uint(snSlot), f_coord, span);
+            laid = snCompose(f_coord, span, pixelUV);
         }
         vec4 layerColour = vec4(laid.rgb, laid.a);
         vec4 layerNormal = vec4(laid.n, laid.tr);
@@ -146,7 +143,7 @@ void main()
         snowTr  = layerNormal.w;
         snBend  = layerBend.xy;
         snBendA = layerBend.z;
-        vec4 q = water_snow_at(uint(snSlot), snMap, snCoord);
+        vec4 q = water_snow_at(uint(snSlot), snMap, f_coord);
         wet = smoothstep(0.05, 0.3, q.y) * (1.0 - smoothstep(0.5, 2.0, q.x));
         // the picture behind thin flakes and a wet film is blurred
         snHaze = max(layerBend.w, wet * snow_wet_blur);
