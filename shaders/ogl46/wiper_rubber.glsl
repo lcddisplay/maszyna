@@ -147,3 +147,51 @@ vec4 wiper_mask_at(vec2 co)
     }
     return m;
 }
+
+// the place of the uv of the glass the eye sees at the rubbers through the pixel: where the ray from the eye through the pixel
+// meets the plane of the sweep of the nearest rubber, taken back across that plane onto the glass (as the masks of the
+// simulation, the snow and the water, are worked out: across the plane of the sweep). the glasses which keep what the blades
+// left in a map of their uv (mat_snow_windscreen) read it there, so the blades wipe where they are seen; f_coord elsewhere
+vec2 wiper_rubber_seen(vec2 coord)
+{
+    if (!wr_on)
+        return coord;
+    int   nearest = -1;
+    float best    = 1e9;
+    for (int c = 0; c < 4; ++c)
+    {
+        if (wiper_rubber[c * 5].w <= 0.0)
+            continue;
+        float far = length(wr_point - wiper_rubber[c * 5].xyz);
+        if (far < best)
+        {
+            best = far;
+            nearest = c;
+        }
+    }
+    if (nearest < 0)
+        return coord;
+    vec3  axis  = wiper_rubber[nearest * 5 + 1].xyz;
+    vec3  plane = wiper_rubber[nearest * 5].xyz + axis * wiper_rubber[nearest * 5 + 1].w;
+    vec3  d     = normalize(wr_point - wr_eye);
+    float towards = dot(d, axis);
+    vec3  normal  = cross(wr_du, wr_dv);
+    if ((abs(towards) < 1e-3) || (dot(normal, normal) < 1e-20))
+        return coord;
+    normal = normalize(normal);
+    vec3  hit  = wr_point + d * (dot(plane - wr_point, axis) / towards);
+    float across = dot(axis, normal);
+    if (abs(across) < 1e-3)
+        return coord;
+    vec3  back = hit - axis * (dot(hit - wr_point, normal) / across) - wr_point;
+    // the shift along the glass in its uv: the least squares of du u + dv v = back
+    float aa = dot(wr_du, wr_du);
+    float ab = dot(wr_du, wr_dv);
+    float bb = dot(wr_dv, wr_dv);
+    float det = aa * bb - ab * ab;
+    if (abs(det) < 1e-20)
+        return coord;
+    float bu = dot(wr_du, back);
+    float bv = dot(wr_dv, back);
+    return coord + vec2(bb * bu - ab * bv, aa * bv - ab * bu) / det;
+}
