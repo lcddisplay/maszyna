@@ -35,12 +35,19 @@ struct shape
 	double depth{0.0};     // how far along the axis from the pivot the rubber lies, metres
 	double halfwidth{0.0}; // half the width of the band the rubber wipes, metres
 	double angle{0.0};     // the sweep, radians (above 0)
+	// a blade kept parallel by the arms (a pantograph: the blade <prefix>N_p3 turned back by the turn of the arm): the rubber goes
+	// round without turning, every point of it on a circle of the arm. reach: from the axis to the place the blade hangs on, in
+	// (e1, e2)
+	bool parallel{false};
+	glm::dvec2 reach{0.0};
 };
 
 // a rubber measured from its points (model space, at rest) and the arm which turns it: Arm the transformation of the arm to the
-// model at rest (TSubModel::ParentMatrix), turned around its local y by Degrees at the far end (Wipers::Angle). Not valid for
-// fewer than 2 points, a rubber on the axis or an arm which doesn't turn
-inline shape measure(std::vector<glm::dvec3> const &Points, glm::dmat4 const &Arm, double const Degrees)
+// model at rest (TSubModel::ParentMatrix), turned around its local y by Degrees at the far end (Wipers::Angle). Mount: for a
+// blade kept parallel, the place it hangs on the arm (model space; null for a rubber turned with the arm). The rubber is taken
+// as the line through its points (whatever shape they make: a strip, a triangle), from its nearest to its furthest point along
+// it. Not valid for fewer than 2 points, a rubber on the axis or an arm which doesn't turn
+inline shape measure(std::vector<glm::dvec3> const &Points, glm::dmat4 const &Arm, double const Degrees, glm::dvec3 const *Mount = nullptr)
 {
 	shape rubber;
 	if ((Points.size() < 2) || (std::abs(Degrees) < 1e-3))
@@ -60,16 +67,25 @@ inline shape measure(std::vector<glm::dvec3> const &Points, glm::dmat4 const &Ar
 	if (glm::length(across) < 1e-4)
 		return rubber;
 	rubber.e1 = glm::normalize(across);
-	// the way the blade goes out: the middle of the rubber turned a little the way the arm turns, as the model turns it (the arm
-	// turned around its local y, in its own space, whatever handedness its transformation has)
+	// the way the arm turns: a point at e1 from the axis turned a little, as the model turns the arm (around its local y, in its
+	// own space, whatever handedness its transformation has)
 	auto const turn{glm::rotate(glm::dmat4{1.0}, glm::radians(Degrees * 0.01), glm::dvec3{0.0, 1.0, 0.0})};
-	auto const moved{glm::dvec3{Arm * turn * glm::inverse(Arm) * glm::dvec4{middle, 1.0}}};
-	auto out{moved - middle};
+	auto const start{rubber.pivot + rubber.e1};
+	auto const moved{glm::dvec3{Arm * turn * glm::inverse(Arm) * glm::dvec4{start, 1.0}}};
+	auto out{moved - start};
 	out -= rubber.axis * glm::dot(out, rubber.axis);
 	out -= rubber.e1 * glm::dot(out, rubber.e1);
 	if (glm::length(out) < 1e-12)
 		return rubber;
 	rubber.e2 = glm::normalize(out);
+	if (Mount != nullptr)
+	{
+		auto const hang{*Mount - rubber.pivot};
+		rubber.reach = glm::dvec2{glm::dot(hang, rubber.e1), glm::dot(hang, rubber.e2)};
+		if (glm::length(rubber.reach) < 1e-3)
+			return rubber;
+		rubber.parallel = true;
+	}
 	// the rubber across the plane: the line through its points (their main direction), from the nearest to the furthest
 	std::vector<glm::dvec2> flat;
 	flat.reserve(Points.size());
@@ -107,7 +123,9 @@ inline shape measure(std::vector<glm::dvec3> const &Points, glm::dmat4 const &Ar
 	}
 	rubber.inner = centre + along * first;
 	rubber.outer = centre + along * last;
-	if (glm::length(rubber.outer) - glm::length(rubber.inner) < 1e-3)
+	if ((false == rubber.parallel) && (glm::length(rubber.outer) - glm::length(rubber.inner) < 1e-3))
+		return rubber;
+	if (glm::length(rubber.outer - rubber.inner) < 1e-3)
 		return rubber;
 	rubber.halfwidth = std::max(side, 0.002);
 	rubber.angle = glm::radians(std::abs(Degrees));
@@ -121,6 +139,81 @@ inline double place_of_turn(double const Turn)
 {
 	auto const turn{std::clamp(Turn, 0.0, 1.0)};
 	return 0.5 - std::sin(std::asin(1.0 - 2.0 * turn) / 3.0);
+}
+
+// the turn of the arm (radians, 0 .. the sweep) at which a rubber turned with the arm goes over the place Flat (in (e1, e2) from
+// the axis); below -1e8 where it doesn't
+inline double turn_turned(shape const &Rubber, glm::dvec2 const &Flat)
+{
+	constexpr double pi{3.14159265358979323846};
+	auto const radius{glm::length(Flat)};
+	auto const nearest{glm::length(Rubber.inner)};
+	auto const furthest{glm::length(Rubber.outer)};
+	if ((radius < nearest - Rubber.halfwidth) || (radius > furthest + Rubber.halfwidth))
+		return -1e9;
+	// the point of the rubber at rest as far from the axis: |inner + s (outer - inner)| = radius
+	auto const run{Rubber.outer - Rubber.inner};
+	auto const qa{glm::dot(run, run)};
+	auto const qb{2.0 * glm::dot(Rubber.inner, run)};
+	auto const qc{glm::dot(Rubber.inner, Rubber.inner) - radius * radius};
+	auto const s{std::clamp((-qb + std::sqrt(std::max(qb * qb - 4.0 * qa * qc, 0.0))) / (2.0 * qa), 0.0, 1.0)};
+	auto const rest{Rubber.inner + run * s};
+	auto const turn{std::remainder(std::atan2(Flat.y, Flat.x) - std::atan2(rest.y, rest.x), 2.0 * pi)};
+	auto const band{Rubber.halfwidth / std::max(radius, 1e-3)};
+	if ((turn < -band) || (turn > Rubber.angle + band))
+		return -1e9;
+	return std::clamp(turn, 0.0, Rubber.angle);
+}
+
+// the same for a blade kept parallel: the rubber goes round on the circles of the arm, Flat = rest + R(turn) reach - reach, with
+// rest a point of the rubber at rest; of two turns the first one the blade comes to
+inline double turn_parallel(shape const &Rubber, glm::dvec2 const &Flat)
+{
+	auto const run{Rubber.outer - Rubber.inner};
+	auto const length{glm::length(run)};
+	auto const arm{glm::length(Rubber.reach)};
+	// R(turn) reach = c - s run, |c - s run| = |reach|
+	auto const c{Flat + Rubber.reach - Rubber.inner};
+	auto const qa{glm::dot(run, run)};
+	auto const qb{-2.0 * glm::dot(c, run)};
+	auto const qc{glm::dot(c, c) - arm * arm};
+	auto const delta{qb * qb - 4.0 * qa * qc};
+	auto const margin{Rubber.halfwidth / std::max(length, 1e-3)};
+	// the turns past the ends of the sweep are worked out poorly where the blade goes nearly along itself (the arm across the
+	// way it parks): a place there is in the sweep when it is near enough the rubber at that end
+	auto const near_end{[&](double const Turn) {
+		auto const cosine{std::cos(Turn)};
+		auto const sine{std::sin(Turn)};
+		auto const shift{glm::dvec2{Rubber.reach.x * cosine - Rubber.reach.y * sine, Rubber.reach.x * sine + Rubber.reach.y * cosine} - Rubber.reach};
+		auto const from{Flat - shift - Rubber.inner};
+		auto const along{std::clamp(glm::dot(from, run) / qa, 0.0, 1.0)};
+		return glm::length(from - run * along) <= Rubber.halfwidth * 1.5;
+	}};
+	auto best{-1e9};
+	for (double const sign : {-1.0, 1.0})
+	{
+		if (delta < 0.0)
+			break;
+		auto const s{(-qb + sign * std::sqrt(delta)) / (2.0 * qa)};
+		if ((s < -margin) || (s > 1.0 + margin))
+			continue;
+		auto const v{c - run * s};
+		auto const turn{std::atan2(Rubber.reach.x * v.y - Rubber.reach.y * v.x, glm::dot(Rubber.reach, v))};
+		if (((turn < 0.0) && (false == near_end(0.0))) || ((turn > Rubber.angle) && (false == near_end(Rubber.angle))))
+			continue;
+		auto const clamped{std::clamp(turn, 0.0, Rubber.angle)};
+		if ((best < -1e8) || (clamped < best))
+			best = clamped;
+	}
+	if (best < -1e8)
+	{
+		// no turn found (the end of the sweep where the blade goes along itself): the rubber at either end
+		if (near_end(0.0))
+			return 0.0;
+		if (near_end(Rubber.angle))
+			return Rubber.angle;
+	}
+	return best;
 }
 
 // the mask of the rubber at Point (model space) seen along Direction (a unit vector, from the eye through the point; the axis of
@@ -138,24 +231,8 @@ inline double mask(shape const &Rubber, glm::dvec3 const &Point, glm::dvec3 cons
 	auto const hit{Point + Direction * (glm::dot(plane - Point, Rubber.axis) / towards)};
 	auto const local{hit - Rubber.pivot};
 	glm::dvec2 const flat{glm::dot(local, Rubber.e1), glm::dot(local, Rubber.e2)};
-	auto const radius{glm::length(flat)};
-	auto const nearest{glm::length(Rubber.inner)};
-	auto const furthest{glm::length(Rubber.outer)};
-	if ((radius < nearest) || (radius > furthest))
-		return 0.0;
-	// the point of the rubber at rest as far from the axis: |inner + s (outer - inner)| = radius
-	auto const run{Rubber.outer - Rubber.inner};
-	auto const qa{glm::dot(run, run)};
-	auto const qb{2.0 * glm::dot(Rubber.inner, run)};
-	auto const qc{glm::dot(Rubber.inner, Rubber.inner) - radius * radius};
-	auto const delta{std::max(qb * qb - 4.0 * qa * qc, 0.0)};
-	auto const s{std::clamp((-qb + std::sqrt(delta)) / (2.0 * qa), 0.0, 1.0)};
-	auto const rest{Rubber.inner + run * s};
-	auto turn{std::atan2(flat.y, flat.x) - std::atan2(rest.y, rest.x)};
-	constexpr double pi{3.14159265358979323846};
-	turn = std::remainder(turn, 2.0 * pi);
-	auto const band{Rubber.halfwidth / std::max(radius, 1e-3)};
-	if ((turn < -band) || (turn > Rubber.angle + band))
+	auto const turn{Rubber.parallel ? turn_parallel(Rubber, flat) : turn_turned(Rubber, flat)};
+	if (turn < -1e8)
 		return 0.0;
 	return std::max(place_of_turn(turn / Rubber.angle), 0.004);
 }

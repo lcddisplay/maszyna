@@ -287,17 +287,18 @@ namespace gl
         // wiper_bugs_out and wiper_bugs_return for the front end
         glm::vec4 wiper_bugs_out_rear{-1.f};
         glm::vec4 wiper_bugs_return_rear{-1.f};
-        // the rubbers of the blades of the wipers the channels of the masks follow (gfx::wiper_rubber::publish), four vec4 a channel:
+        // the rubbers of the blades of the wipers the channels of the masks follow (gfx::wiper_rubber::publish), five vec4 a channel:
         // the place of the axis of the arm (from wiper_origin) and the sweep in radians (0: none, the mask of the texture is read),
         // the axis (a unit vector) and how far along it the rubber lies, e1 across the plane of the sweep towards the rubber at rest
-        // (axis x e1 the way the blade goes out) and half the width of its band, the ends of the rubber at rest in (e1, axis x e1)
-        glm::vec4 wiper_rubber[16]{};
+        // (axis x e1 the way the blade goes out) and half the width of its band, the ends of the rubber at rest in (e1, axis x e1),
+        // and for a blade kept parallel (z 1) the place it hangs on the arm from the axis (xy)
+        glm::vec4 wiper_rubber[20]{};
         // the place in the world the rubbers are given from (the vehicle), as camera_hi and camera_lo
         glm::vec4 wiper_origin_hi{0.f};
         glm::vec4 wiper_origin_lo{0.f};
     };
 
-    static_assert(sizeof(scene_ubs) == 1472 + 288 + 16 * WIPER_PASS_BUCKETS + 80 * MAX_HEADLIGHT_SHADOWS + 96 * MAX_CAB_PROBE_LAMPS, "bad size of ubs");
+    static_assert(sizeof(scene_ubs) == 1472 + 352 + 16 * WIPER_PASS_BUCKETS + 80 * MAX_HEADLIGHT_SHADOWS + 96 * MAX_CAB_PROBE_LAMPS, "bad size of ubs");
 
     // the bucket of scene_ubs::wiper_rain_pass a place of a blade (dWiperPos, 0 .. 1) falls in
     inline std::size_t wiper_pass_bucket(double const Position)

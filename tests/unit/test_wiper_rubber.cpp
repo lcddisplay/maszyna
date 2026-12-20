@@ -114,3 +114,55 @@ TEST_CASE("wiper rubber: no rubber is measured from too little, on the axis or f
 	CHECK_FALSE(gfx::wiper_rubber::measure({glm::dvec3{0.0, -0.05, 0.0}, glm::dvec3{0.0, -0.06, 0.0}}, wiper.transform, 72.0).valid);
 	CHECK(gfx::wiper_rubber::mask(gfx::wiper_rubber::shape{}, glm::dvec3{0.0}, glm::dvec3{0.0, 1.0, 0.0}) == 0.0);
 }
+
+TEST_CASE("wiper rubber: a blade kept parallel by the arms goes round without turning, its rubber with it")
+{
+	for (double const degrees : {-83.0, 83.0})
+	{
+		CAPTURE(degrees);
+		auto const transform{glm::translate(glm::dmat4{1.0}, glm::dvec3{-0.4, 7.9, 3.1}) * glm::rotate(glm::dmat4{1.0}, glm::radians(15.0), glm::dvec3{0.2, 1.0, 0.1})};
+		// the blade hangs at the end of the arm, 0.5 m out, along it as it parks: the rubber from 0.3 m before the end to 0.25 m past
+		// it, a strip of a triangle (three rows of points)
+		auto const mount{glm::dvec3{transform * glm::dvec4{0.0, -0.05, -0.5, 1.0}}};
+		std::vector<glm::dvec3> rest;
+		for (int step = 0; step <= 10; ++step)
+		{
+			auto const along{-0.3 + 0.055 * step};
+			for (double const side : {-0.003, 0.0, 0.003 * (1.0 - step / 10.0)})
+				rest.emplace_back(transform * glm::dvec4{side, -0.06, -0.5 - along, 1.0});
+		}
+		auto const rubber{gfx::wiper_rubber::measure(rest, transform, degrees, &mount)};
+		REQUIRE(rubber.valid);
+		CHECK(rubber.parallel);
+		auto const at{[&](double const Degrees) {
+			auto const turn{glm::rotate(glm::dmat4{1.0}, glm::radians(Degrees), glm::dvec3{0.0, 1.0, 0.0})};
+			auto const moved{glm::dvec3{transform * turn * glm::inverse(transform) * glm::dvec4{mount, 1.0}} - mount};
+			std::vector<glm::dvec3> points;
+			for (auto const &point : rest)
+				points.push_back(point + moved);
+			return points;
+		}};
+		for (double const share : {0.1, 0.3, 0.5, 0.8, 1.0})
+		{
+			CAPTURE(share);
+			auto const points{at(degrees * share)};
+			auto const place{std::max(gfx::wiper_rubber::place_of_turn(share), 0.004)};
+			// the middle and both ends of the rubber at that turn
+			// the turn of the arm the place gives back (a little off where the blade goes nearly along itself, near the end of the
+			// sweep: the place of the blade, back from the smoothstep, changes fast there)
+			for (std::size_t const index : {std::size_t{1}, std::size_t{16}, std::size_t{31}})
+			{
+				auto const value{gfx::wiper_rubber::mask(rubber, points[index], rubber.axis)};
+				CHECK(value * value * (3.0 - 2.0 * value) == doctest::Approx(share).epsilon(0.01));
+			}
+			CHECK(gfx::wiper_rubber::mask(rubber, points[16], rubber.axis) == doctest::Approx(place).epsilon(0.05));
+		}
+		// beyond the ends of the rubber and past the sweep: nothing
+		auto const half{at(degrees * 0.5)};
+		auto const along{(half[31] - half[1]) / glm::length(half[31] - half[1])};
+		CHECK(gfx::wiper_rubber::mask(rubber, half[31] + along * 0.05, rubber.axis) == 0.0);
+		CHECK(gfx::wiper_rubber::mask(rubber, half[1] - along * 0.05, rubber.axis) == 0.0);
+		auto const over{at(degrees * 1.3)};
+		CHECK(gfx::wiper_rubber::mask(rubber, over[16], rubber.axis) == 0.0);
+	}
+}

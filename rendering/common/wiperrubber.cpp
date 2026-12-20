@@ -40,6 +40,23 @@ shape of(TDynamicObject const &Vehicle, int const Wiper)
 	points.reserve(vertices.size());
 	for (auto const &vertex : vertices)
 		points.emplace_back(transform * glm::dvec4{glm::dvec3{vertex.position}, 1.0});
+	// a rubber of the blade <prefix>N_p3, which the model turns back by the turn of the arm: kept parallel, it hangs where the
+	// blade does
+	auto const *blade{Vehicle.wipers[Wiper].smElement[2]};
+	bool onblade{false};
+	for (auto const *parent{rubber->Parent}; (parent != nullptr) && (blade != nullptr); parent = parent->Parent)
+	{
+		if (parent == blade)
+		{
+			onblade = true;
+			break;
+		}
+	}
+	if (onblade)
+	{
+		auto const mount{glm::dvec3{rest_transform(blade) * glm::dvec4{0.0, 0.0, 0.0, 1.0}}};
+		return measure(points, rest_transform(arm), Vehicle.physics->wipers.Angle(Wiper), &mount);
+	}
 	return measure(points, rest_transform(arm), Vehicle.physics->wipers.Angle(Wiper));
 }
 
@@ -74,11 +91,12 @@ void publish(gl::scene_ubs &Scene, TDynamicObject const *Vehicle, std::array<int
 			axis = -axis;
 			depth = -depth;
 		}
-		auto *block{&Scene.wiper_rubber[channel * 4]};
+		auto *block{&Scene.wiper_rubber[channel * 5]};
 		block[0] = glm::vec4{glm::vec3{pivot}, static_cast<float>(rubber.angle)};
 		block[1] = glm::vec4{glm::vec3{axis}, static_cast<float>(depth)};
 		block[2] = glm::vec4{glm::vec3{e1}, static_cast<float>(rubber.halfwidth)};
 		block[3] = glm::vec4{static_cast<float>(rubber.inner.x), static_cast<float>(rubber.inner.y), static_cast<float>(rubber.outer.x), static_cast<float>(rubber.outer.y)};
+		block[4] = glm::vec4{static_cast<float>(rubber.reach.x), static_cast<float>(rubber.reach.y), rubber.parallel ? 1.f : 0.f, 0.f};
 	}
 }
 
