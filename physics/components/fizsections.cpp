@@ -1833,7 +1833,23 @@ void physics::Vehicle::LoadFIZ_WiperList(std::string const &Input)
 	}
 	if (std::string control; extract_value(control, "Control", Input, ""))
 	{
-		config.control = control == "Single" ? WiperControl::single : WiperControl::common;
+		config.control = control == "Single" ? WiperControl::single : control == "Groups" ? WiperControl::groups : WiperControl::common;
+	}
+	if (std::string groups; extract_value(groups, "Groups", Input, ""))
+	{
+		// Groups=1,1,2,2: the switch of each wiper in their order, counted from 1
+		std::size_t wiper{0};
+		std::size_t start{0};
+		while (wiper < config.groups.size() && start <= groups.size())
+		{
+			auto const end{std::min(groups.find(',', start), groups.size())};
+			auto const item{groups.substr(start, end - start)};
+			int group{0};
+			auto const [last, error]{std::from_chars(item.data(), item.data() + item.size(), group)};
+			config.groups[wiper] = (error == std::errc{} && last == item.data() + item.size() && group >= 1 && group <= Wipers::controlCount) ? group - 1 : -1;
+			++wiper;
+			start = end + 1;
+		}
 	}
 	extract_value(config.minPressure, "MinPress", Input, "");
 	extract_value(config.reducerMaxPressure, "ReducerMax", Input, "");
