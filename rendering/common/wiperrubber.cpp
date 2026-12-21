@@ -213,35 +213,73 @@ std::uint8_t encoded(double const Value)
 
 masks::~masks()
 {
-	if (m_work.valid())
-		m_work.wait();
+	release();
 }
 
-void masks::restore()
+void masks::show(cab &Cab)
 {
-	if (m_work.valid())
-		m_work.wait();
-	m_work = {};
-	if (m_material)
+	if (false == Cab.ready)
+		return;
+	for (auto &glass : Cab.glasses)
 	{
-		for (auto const &glass : m_glasses)
+		// the materials of the glasses as the cab has them now (a fresh copy after the weather changed): the mask goes with them
+		if (auto const now{static_cast<std::size_t>(glass.submodel->m_material)}; now != glass.material)
+		{
+			if (auto *old{m_material(glass.material)}; (old != nullptr) && (old->textures[glass.unit] == static_cast<texture_handle>(glass.texture)))
+				old->textures[glass.unit] = static_cast<texture_handle>(glass.original);
+			glass.material = now;
+		}
+		if (auto *material{m_material(glass.material)}; (material != nullptr) && (material->textures[glass.unit] != static_cast<texture_handle>(glass.texture)))
+		{
+			glass.original = static_cast<std::size_t>(material->textures[glass.unit]);
+			material->textures[glass.unit] = static_cast<texture_handle>(glass.texture);
+		}
+	}
+	Cab.shown = true;
+}
+
+void masks::hide(cab &Cab)
+{
+	if (Cab.shown)
+	{
+		for (auto const &glass : Cab.glasses)
 		{
 			if (auto *material{m_material(glass.material)}; (material != nullptr) && (material->textures[glass.unit] == static_cast<texture_handle>(glass.texture)))
 				material->textures[glass.unit] = static_cast<texture_handle>(glass.original);
 		}
 	}
-	m_glasses.clear();
+	Cab.shown = false;
+}
+
+void masks::collect(cab &Cab)
+{
+	if ((false == Cab.job.valid()) || (Cab.job.wait_for(std::chrono::seconds(0)) != std::future_status::ready))
+		return;
+	auto const result{Cab.job.get()};
+	for (std::size_t index = 0; (index < Cab.glasses.size()) && (index < result.pixels.size()); ++index)
+		GfxRenderer->Texture(static_cast<texture_handle>(Cab.glasses[index].texture)).update_from_memory(size, size, result.pixels[index].data());
+	Cab.ready = true;
+}
+
+void masks::forget(cab &Cab)
+{
+	if (Cab.job.valid())
+		Cab.job.wait();
+	Cab.job = {};
+	if (m_material)
+		hide(Cab);
+	Cab.glasses.clear();
 }
 
 void masks::release()
 {
-	restore();
-	m_vehicle = nullptr;
-	m_cab = nullptr;
-	m_pending = false;
+	for (auto &kept : m_cabs)
+		forget(*kept);
+	m_cabs.clear();
+	m_seen = nullptr;
 }
 
-void masks::build(TDynamicObject const &Vehicle)
+void masks::build(cab &Cab, TDynamicObject const &Vehicle)
 {
 	auto *root{(Vehicle.mdKabina != nullptr) ? Vehicle.mdKabina->GetSMRoot() : nullptr};
 	if ((root == nullptr) || (false == bool(m_material)))
@@ -270,25 +308,25 @@ void masks::build(TDynamicObject const &Vehicle)
 		item.texture = static_cast<std::size_t>(GfxRenderer->Fetch_Texture(std::format("internal_src:wiper_rubbers_{}_{}", reinterpret_cast<std::uintptr_t>(&Vehicle), material), true));
 		if (item.texture == static_cast<std::size_t>(null_handle))
 			continue;
-		m_glasses.push_back(std::move(item));
+		Cab.glasses.push_back(std::move(item));
 	}
-	if (false == m_glasses.empty())
-		WriteLog(std::format("wiper masks: the masks of {} glasses of the cab from the rubbers of the blades", m_glasses.size()));
+	if (false == Cab.glasses.empty())
+		WriteLog(std::format("wiper masks: the masks of {} glasses of the cab from the rubbers of the blades", Cab.glasses.size()));
 }
 
-void masks::start(TDynamicObject const &Vehicle)
+void masks::start(cab &Cab, TDynamicObject const &Vehicle)
 {
 	glm::dvec3 eye{0.0};
 	auto const seen{driver_eye(Vehicle, eye)};
-	m_eye = eye;
-	m_eyeseen = seen;
-	m_pending = false;
+	Cab.eye = eye;
+	Cab.eyeseen = seen;
+	Cab.pending = false;
 	// copies for the thread: the places of the glasses stay as they are while the cab is the same, the rubbers are copied
 	std::vector<std::vector<glm::vec4> const *> places;
-	for (auto const &glass : m_glasses)
+	for (auto const &glass : Cab.glasses)
 		places.push_back(&glass.places);
-	auto const rubbers{m_rubbers};
-	m_work = std::async(std::launch::async, [places, rubbers, eye, seen]() {
+	auto const rubbers{Cab.rubbers};
+	Cab.job = std::async(std::launch::async, [places, rubbers, eye, seen]() {
 		work result;
 		for (auto const *map : places)
 		{
@@ -320,83 +358,91 @@ void masks::update(TDynamicObject const *Vehicle)
 {
 	if (false == bool(m_material))
 		return;
-	auto const *cab{(Vehicle != nullptr) ? static_cast<void const *>(Vehicle->mdKabina) : nullptr};
-	if ((Vehicle != m_vehicle) || (cab != m_cab))
+	auto const *model{(Vehicle != nullptr) ? static_cast<void const *>(Vehicle->mdKabina) : nullptr};
+	// the masks worked out meanwhile go into their textures, of the cabs not seen too
+	for (auto &kept : m_cabs)
+		collect(*kept);
+	if ((Vehicle == nullptr) || (model == nullptr))
 	{
-		restore();
-		m_vehicle = Vehicle;
-		m_cab = cab;
-		m_rubbers = {};
-		m_channels.fill(-1);
-		if ((Vehicle == nullptr) || (cab == nullptr))
-			return;
-		// only when every channel which follows a wiper has the rubber of its blade
-		auto const channels{Vehicle->WiperMaskChannels(Vehicle->WiperMaskCab())};
-		bool any{false};
-		bool all{true};
-		for (std::size_t channel = 0; channel < channels.size(); ++channel)
-		{
-			if (channels[channel] < 0)
-				continue;
-			m_rubbers[channel] = of(*Vehicle, channels[channel]);
-			any = any || m_rubbers[channel].valid;
-			all = all && m_rubbers[channel].valid;
-		}
-		if ((false == any) || (false == all))
-			return;
-		m_channels = channels;
-		build(*Vehicle);
-		if (false == m_glasses.empty())
-			start(*Vehicle);
+		// the cab not seen (the outside view): its masks stay worked out, the materials have their textures back
+		if (m_seen != nullptr)
+			hide(*m_seen);
+		m_seen = nullptr;
 		return;
 	}
-	if ((Vehicle == nullptr) || m_glasses.empty())
-		return;
-	// the materials of the glasses as the cab has them now (a fresh copy after the weather changed): the mask goes with them
-	for (auto &glass : m_glasses)
+	if ((m_seen == nullptr) || (m_seen->vehicle != Vehicle) || (m_seen->model != model))
 	{
-		if (auto const now{static_cast<std::size_t>(glass.submodel->m_material)}; now != glass.material)
+		if (m_seen != nullptr)
+			hide(*m_seen);
+		m_seen = nullptr;
+		// the masks of another vehicle forgotten
+		std::erase_if(m_cabs, [this, Vehicle](std::unique_ptr<cab> &Kept) {
+			if (Kept->vehicle == Vehicle)
+				return false;
+			forget(*Kept);
+			return true;
+		});
+		auto const found{std::ranges::find_if(m_cabs, [Vehicle, model](auto const &Kept) { return (Kept->vehicle == Vehicle) && (Kept->model == model); })};
+		if (found != m_cabs.end())
 		{
-			if (auto *old{m_material(glass.material)}; (old != nullptr) && (old->textures[glass.unit] == static_cast<texture_handle>(glass.texture)))
-				old->textures[glass.unit] = static_cast<texture_handle>(glass.original);
-			glass.material = now;
-			if (auto *material{m_material(now)}; material != nullptr)
+			// a kept cab, the last seen at the end
+			std::rotate(found, found + 1, m_cabs.end());
+			m_seen = m_cabs.back().get();
+			show(*m_seen);
+		}
+		else
+		{
+			while (m_cabs.size() >= kept)
 			{
-				glass.original = static_cast<std::size_t>(material->textures[glass.unit]);
-				material->textures[glass.unit] = static_cast<texture_handle>(glass.texture);
+				forget(*m_cabs.front());
+				m_cabs.erase(m_cabs.begin());
 			}
+			auto &added{*m_cabs.emplace_back(std::make_unique<cab>())};
+			added.vehicle = Vehicle;
+			added.model = model;
+			m_seen = &added;
+			// only when every channel which follows a wiper has the rubber of its blade
+			auto const channels{Vehicle->WiperMaskChannels(Vehicle->WiperMaskCab())};
+			bool any{false};
+			bool all{true};
+			for (std::size_t channel = 0; channel < channels.size(); ++channel)
+			{
+				if (channels[channel] < 0)
+					continue;
+				added.rubbers[channel] = of(*Vehicle, channels[channel]);
+				any = any || added.rubbers[channel].valid;
+				all = all && added.rubbers[channel].valid;
+			}
+			if ((false == any) || (false == all))
+				return;
+			added.channels = channels;
+			build(added, *Vehicle);
+			if (false == added.glasses.empty())
+				start(added, *Vehicle);
+			return;
 		}
 	}
+	auto &seen{*m_seen};
+	if (seen.glasses.empty())
+		return;
+	// the mask worked out given to the glasses, following the materials the cab has now
+	show(seen);
 	// the driver moved in the cab by a centimetre or more, or the channels follow other wipers: worked out again
 	glm::dvec3 eye{0.0};
-	auto const seen{driver_eye(*Vehicle, eye)};
+	auto const eyeseen{driver_eye(*Vehicle, eye)};
 	auto const channels{Vehicle->WiperMaskChannels(Vehicle->WiperMaskCab())};
-	if ((seen != m_eyeseen) || (seen && (glm::distance(eye, m_eye) >= 0.01)) || (channels != m_channels))
-		m_pending = true;
-	if (m_work.valid() && (m_work.wait_for(std::chrono::seconds(0)) == std::future_status::ready))
+	if ((eyeseen != seen.eyeseen) || (eyeseen && (glm::distance(eye, seen.eye) >= 0.01)) || (channels != seen.channels))
+		seen.pending = true;
+	if (seen.pending && (false == seen.job.valid()))
 	{
-		auto const result{m_work.get()};
-		for (std::size_t index = 0; (index < m_glasses.size()) && (index < result.pixels.size()); ++index)
-		{
-			auto &glass{m_glasses[index]};
-			GfxRenderer->Texture(static_cast<texture_handle>(glass.texture)).update_from_memory(size, size, result.pixels[index].data());
-			if (auto *material{m_material(glass.material)}; (material != nullptr) && (material->textures[glass.unit] != static_cast<texture_handle>(glass.texture)))
-			{
-				glass.original = static_cast<std::size_t>(material->textures[glass.unit]);
-				material->textures[glass.unit] = static_cast<texture_handle>(glass.texture);
-			}
-		}
-	}
-	if (m_pending && (false == m_work.valid()))
-	{
-		if (channels != m_channels)
+		if (channels != seen.channels)
 		{
 			// other wipers: their rubbers
-			m_channels = channels;
+			seen.channels = channels;
 			for (std::size_t channel = 0; channel < channels.size(); ++channel)
-				m_rubbers[channel] = (channels[channel] >= 0) ? of(*Vehicle, channels[channel]) : shape{};
+				seen.rubbers[channel] = (channels[channel] >= 0) ? of(*Vehicle, channels[channel]) : shape{};
 		}
-		start(*Vehicle);
+		start(seen, *Vehicle);
 	}
 }
 

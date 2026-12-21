@@ -275,10 +275,14 @@ class masks
 	{
 		m_material = std::move(Host);
 	}
-	// once a frame, before the passes: Vehicle the vehicle of the train whose cab is seen from inside (null: none)
+	// once a frame, before the passes: Vehicle the vehicle of the train whose cab is seen from inside (null: none). The masks of
+	// the last cabs seen (kept) stay worked out while the cab isn't seen (the outside view): back in the same cab of the same
+	// vehicle the mask is there at once, worked out again only when the driver moved in the cab or the wipers changed
 	void update(TDynamicObject const *Vehicle);
 	// the textures of the masks given back to the materials, the glasses forgotten
 	void release();
+
+	static constexpr std::size_t kept{2}; // the cabs whose masks are kept (both cabs of a vehicle)
 
   private:
 	struct glass
@@ -294,21 +298,35 @@ class masks
 	{
 		std::vector<std::vector<std::uint8_t>> pixels; // the masks of the glasses, RGBA, the bottom row first
 	};
+	// the masks of one cab of a vehicle
+	struct cab
+	{
+		TDynamicObject const *vehicle{nullptr};
+		void const *model{nullptr}; // the model of the cab
+		std::vector<glass> glasses;
+		std::array<shape, 4> rubbers{};
+		std::array<int, 4> channels{-1, -1, -1, -1};
+		glm::dvec3 eye{0.0};
+		bool eyeseen{false};
+		bool pending{false}; // the eye or the channels changed while a mask was being worked out
+		bool ready{false}; // the textures of the masks hold a mask worked out
+		bool shown{false}; // the textures of the masks are given to the materials of the glasses
+		std::future<work> job;
+	};
 
-	void build(TDynamicObject const &Vehicle);
-	void start(TDynamicObject const &Vehicle);
-	void restore();
+	void build(cab &Cab, TDynamicObject const &Vehicle);
+	void start(cab &Cab, TDynamicObject const &Vehicle);
+	// the textures of the masks of the cab given to the materials of its glasses (they follow the materials the cab has now)
+	void show(cab &Cab);
+	// the textures the materials had given back to them
+	void hide(cab &Cab);
+	// a mask finished: into the textures of the cab
+	void collect(cab &Cab);
+	void forget(cab &Cab);
 
 	material_access m_material;
-	TDynamicObject const *m_vehicle{nullptr};
-	void const *m_cab{nullptr};
-	std::vector<glass> m_glasses;
-	std::array<shape, 4> m_rubbers{};
-	std::array<int, 4> m_channels{-1, -1, -1, -1};
-	glm::dvec3 m_eye{0.0};
-	bool m_eyeseen{false};
-	bool m_pending{false}; // the eye or the channels changed while a mask was being worked out
-	std::future<work> m_work;
+	std::vector<std::unique_ptr<cab>> m_cabs; // the kept cabs, the one seen last at the end
+	cab *m_seen{nullptr}; // the cab seen from inside now
 };
 
 } // namespace gfx::wiper_rubber
