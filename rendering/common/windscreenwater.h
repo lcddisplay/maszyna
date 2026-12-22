@@ -105,6 +105,7 @@ class windscreen_water
 		texture_handle mask{null_handle};
 		std::vector<glm::vec4> blades; // the mask from the rubbers of the blades, a texel of the map each (empty: the texture is baked)
 		std::vector<glm::vec4> places; // where each texel of the map lies in the model (w 1 on the glass), for the mask from the rubbers
+		std::vector<glm::vec3> normals; // the unit normal of the glass at each texel of the map, for the mask from the rubbers
 		std::array<gfx::wiper_rubber::shape, 4> rubbers{}; // the rubbers of the channels of the mask
 		float densest{0.f}; // the most metres squared a unit of the uv holds
 		float area{0.f}; // metres squared of the glass

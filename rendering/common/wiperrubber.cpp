@@ -134,7 +134,7 @@ template <typename Visit> void visit(TSubModel const *Start, Visit &&Visitor)
 }
 
 // the triangles of a submodel with Material laid into the places of the texels of a mask (Size x Size, model space)
-void lay(TSubModel const *Submodel, std::size_t const Material, int const Size, std::vector<glm::vec4> &Places)
+void lay(TSubModel const *Submodel, std::size_t const Material, int const Size, std::vector<glm::vec4> &Places, std::vector<glm::vec3> &Normals)
 {
 	if ((Submodel->m_material != static_cast<material_handle>(Material)) || (Submodel->eType != GL_TRIANGLES))
 		return;
@@ -178,6 +178,10 @@ void lay(TSubModel const *Submodel, std::size_t const Material, int const Size, 
 		auto const upper{glm::min(glm::ivec2{glm::ceil(glm::max(glm::max(uv[0], uv[1]), uv[2]) * static_cast<float>(Size))} + 1, glm::ivec2{Size - 1})};
 		auto const e1{position[1] - position[0]};
 		auto const e2{position[2] - position[0]};
+		auto const across{glm::cross(e1, e2)};
+		if (glm::length(across) < 1e-12f)
+			continue;
+		auto const normal{glm::normalize(across)};
 		for (int y = lower.y; y <= upper.y; ++y)
 		{
 			for (int x = lower.x; x <= upper.x; ++x)
@@ -194,6 +198,7 @@ void lay(TSubModel const *Submodel, std::size_t const Material, int const Size, 
 				if ((place.w >= 1.f) && (false == inside))
 					continue;
 				place = glm::vec4{position[0] + e1 * weights.x + e2 * weights.y, inside ? 1.f : 0.5f};
+				Normals[static_cast<std::size_t>(y) * Size + x] = normal;
 			}
 		}
 	}
@@ -304,7 +309,8 @@ void masks::build(cab &Cab, TDynamicObject const &Vehicle)
 		item.unit = static_cast<std::size_t>(opengl->shader->texture_conf.at("wipermask").id);
 		item.original = static_cast<std::size_t>(opengl->textures[item.unit]);
 		item.places.assign(texels, glm::vec4{0.f});
-		visit(root, [&item](TSubModel const *Submodel) { lay(Submodel, item.material, size, item.places); });
+		item.normals.assign(texels, glm::vec3{0.f});
+		visit(root, [&item](TSubModel const *Submodel) { lay(Submodel, item.material, size, item.places, item.normals); });
 		item.texture = static_cast<std::size_t>(GfxRenderer->Fetch_Texture(std::format("internal_src:wiper_rubbers_{}_{}", reinterpret_cast<std::uintptr_t>(&Vehicle), material), true));
 		if (item.texture == static_cast<std::size_t>(null_handle))
 			continue;
@@ -322,14 +328,18 @@ void masks::start(cab &Cab, TDynamicObject const &Vehicle)
 	Cab.eyeseen = seen;
 	Cab.pending = false;
 	// copies for the thread: the places of the glasses stay as they are while the cab is the same, the rubbers are copied
-	std::vector<std::vector<glm::vec4> const *> places;
+	std::vector<std::pair<std::vector<glm::vec4> const *, std::vector<glm::vec3> const *>> places;
 	for (auto const &glass : Cab.glasses)
-		places.push_back(&glass.places);
+		places.emplace_back(&glass.places, &glass.normals);
 	auto const rubbers{Cab.rubbers};
 	Cab.job = std::async(std::launch::async, [places, rubbers, eye, seen]() {
 		work result;
-		for (auto const *map : places)
+		for (auto const &[map, normals] : places)
 		{
+			// each rubber wipes the glass it falls on, not the side glasses nor the glasses of the other end
+			std::array<claim, 4> claimed;
+			for (std::size_t channel = 0; channel < rubbers.size(); ++channel)
+				claimed[channel] = claim_of(rubbers[channel], *map, *normals);
 			std::vector<std::uint8_t> pixels(map->size() * 4, 0);
 			for (std::size_t texel = 0; texel < map->size(); ++texel)
 			{
@@ -337,15 +347,16 @@ void masks::start(cab &Cab, TDynamicObject const &Vehicle)
 				if (place.w <= 0.f)
 					continue;
 				glm::dvec3 const point{place};
+				glm::dvec3 const normal{(*normals)[texel]};
 				for (std::size_t channel = 0; channel < rubbers.size(); ++channel)
 				{
 					auto const &rubber{rubbers[channel]};
-					if (false == rubber.valid)
+					if ((false == rubber.valid) || (false == claims(claimed[channel], rubber, point, normal)))
 						continue;
 					auto const towards{seen ? point - eye : rubber.axis};
 					if (glm::length(towards) < 1e-6)
 						continue;
-					pixels[texel * 4 + channel] = encoded(mask(rubber, point, glm::normalize(towards)));
+					pixels[texel * 4 + channel] = encoded(mask(rubber, point, glm::normalize(towards), seen));
 				}
 			}
 			result.pixels.push_back(std::move(pixels));

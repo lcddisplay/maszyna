@@ -255,21 +255,26 @@ void windscreen_water::blades_from_rubbers(glass &Glass, glm::dvec3 const *Eye)
 {
 	auto const texels{Glass.places.size()};
 	Glass.blades.assign(texels, glm::vec4{0.f});
+	// each rubber wipes the glass it falls on, not the side glasses nor the glasses of the other end
+	std::array<gfx::wiper_rubber::claim, 4> claimed;
+	for (std::size_t channel = 0; channel < Glass.rubbers.size(); ++channel)
+		claimed[channel] = gfx::wiper_rubber::claim_of(Glass.rubbers[channel], Glass.places, Glass.normals);
 	for (std::size_t texel = 0; texel < texels; ++texel)
 	{
-		if (Glass.places[texel].w <= 0.f)
+		if ((Glass.places[texel].w <= 0.f) || (texel >= Glass.normals.size()))
 			continue;
 		glm::dvec3 const place{Glass.places[texel]};
+		glm::dvec3 const normal{Glass.normals[texel]};
 		for (std::size_t channel = 0; channel < Glass.rubbers.size(); ++channel)
 		{
 			auto const &rubber{Glass.rubbers[channel]};
-			if (false == rubber.valid)
+			if ((false == rubber.valid) || (false == gfx::wiper_rubber::claims(claimed[channel], rubber, place, normal)))
 				continue;
 			// seen from the eye, or across the plane of the sweep without one
 			auto const towards{(Eye != nullptr) ? place - *Eye : rubber.axis};
 			if (glm::length(towards) < 1e-6)
 				continue;
-			Glass.blades[texel][static_cast<glm::length_t>(channel)] = static_cast<float>(gfx::wiper_rubber::mask(rubber, place, glm::normalize(towards)));
+			Glass.blades[texel][static_cast<glm::length_t>(channel)] = static_cast<float>(gfx::wiper_rubber::mask(rubber, place, glm::normalize(towards), Eye != nullptr));
 		}
 	}
 }
@@ -356,10 +361,16 @@ void windscreen_water::build(TModel3d &Cab)
 			if (any && all)
 			{
 				glass.places.assign(texels, glm::vec4{0.f});
+				glass.normals.assign(texels, glm::vec3{0.f});
 				for (std::size_t texel = 0; texel < texels; ++texel)
 				{
 					if (axes[texel * 2].w > 0.f)
+					{
 						glass.places[texel] = glm::vec4{places[texel], 1.f};
+						// the normal of the glass: across its steps along u and v
+						if (auto const across{glm::cross(glm::vec3{axes[texel * 2]}, glm::vec3{axes[texel * 2 + 1]})}; glm::length(across) > 0.f)
+							glass.normals[texel] = glm::normalize(across);
+					}
 				}
 				glm::dvec3 eye;
 				auto const seen{gfx::wiper_rubber::driver_eye(*m_vehicle, eye)};

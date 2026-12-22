@@ -225,7 +225,9 @@ inline double turn_parallel(shape const &Rubber, glm::dvec2 const &Flat)
 // the arm for the glass as it is, without the eye): 0 where the rubber doesn't go, else the place of the blade when it went
 // over it, 0.004 .. 1 as the masks of the textures hold it (the shaders, mat_rain_windscreen, wiper_rubber.glsl, work it out the
 // same way)
-inline double mask(shape const &Rubber, glm::dvec3 const &Point, glm::dvec3 const &Direction)
+// Beyond: the rubber is there only past the point along Direction (seen from the eye: the glass between the eye and the
+// blade), not behind it
+inline double mask(shape const &Rubber, glm::dvec3 const &Point, glm::dvec3 const &Direction, bool const Beyond = false)
 {
 	if (false == Rubber.valid)
 		return 0.0;
@@ -233,13 +235,66 @@ inline double mask(shape const &Rubber, glm::dvec3 const &Point, glm::dvec3 cons
 	if (std::abs(towards) < 1e-4)
 		return 0.0;
 	auto const plane{Rubber.pivot + Rubber.axis * Rubber.depth};
-	auto const hit{Point + Direction * (glm::dot(plane - Point, Rubber.axis) / towards)};
+	auto const along{glm::dot(plane - Point, Rubber.axis) / towards};
+	// a few centimetres the other way: a glass of the cab a little outside the blade of the model
+	if (Beyond && (along < -0.05))
+		return 0.0;
+	auto const hit{Point + Direction * along};
 	auto const local{hit - Rubber.pivot};
 	glm::dvec2 const flat{glm::dot(local, Rubber.e1), glm::dot(local, Rubber.e2)};
 	auto const turn{Rubber.parallel ? turn_parallel(Rubber, flat) : turn_turned(Rubber, flat)};
 	if (turn < -1e8)
 		return 0.0;
 	return std::max(place_of_turn(turn / Rubber.angle), 0.004);
+}
+
+// the glass a rubber wipes: the glass the rubber falls on first when thrown straight along the axis of its arm (the glasses
+// facing that way, under 60 degrees from it; others, the side glasses, are never wiped by it). a place of the glasses belongs
+// to the rubber when the glass there faces the axis and lies about as far along it as that glass (the nearest along it of the
+// places the rubber covers when thrown straight; within Depth of it, for a glass curved under the blade): the glass of the
+// other end of a cab with wipers at both ends lies a metre or more further
+struct claim
+{
+	bool any{false};
+	double nearest{0.0}; // how far along the axis from the plane of the sweep the glass the rubber falls on lies, metres
+};
+inline constexpr double claim_depth{0.15};
+
+inline double from_sweep(shape const &Rubber, glm::dvec3 const &Point)
+{
+	return glm::dot(Point - (Rubber.pivot + Rubber.axis * Rubber.depth), Rubber.axis);
+}
+
+inline bool facing(shape const &Rubber, glm::dvec3 const &Normal)
+{
+	return std::abs(glm::dot(Normal, Rubber.axis)) >= 0.5;
+}
+
+// Places: where the texels of the glasses lie in the model (w 1 on the glass, inside a triangle), Normals: the unit normals of
+// the glass there
+inline claim claim_of(shape const &Rubber, std::vector<glm::vec4> const &Places, std::vector<glm::vec3> const &Normals)
+{
+	claim result;
+	if (false == Rubber.valid)
+		return result;
+	for (std::size_t texel = 0; (texel < Places.size()) && (texel < Normals.size()); ++texel)
+	{
+		if (Places[texel].w < 1.f)
+			continue;
+		glm::dvec3 const point{Places[texel]};
+		if ((false == facing(Rubber, glm::dvec3{Normals[texel]})) || (mask(Rubber, point, Rubber.axis) <= 0.0))
+			continue;
+		auto const away{from_sweep(Rubber, point)};
+		if ((false == result.any) || (std::abs(away) < std::abs(result.nearest)))
+			result.nearest = away;
+		result.any = true;
+	}
+	return result;
+}
+
+inline bool claims(claim const &Claim, shape const &Rubber, glm::dvec3 const &Point, glm::dvec3 const &Normal)
+{
+	return Claim.any && facing(Rubber, Normal) && (std::abs(from_sweep(Rubber, Point) - Claim.nearest) <= claim_depth);
 }
 
 // the rubber of wiper Wiper of the vehicle, as its model has it at rest (not valid without one)
@@ -293,6 +348,7 @@ class masks
 		std::size_t original{0}; // the texture of the mask of the material
 		std::size_t texture{0}; // the mask worked out
 		std::vector<glm::vec4> places; // where each texel of the mask lies in the model (w 1 on the glass)
+		std::vector<glm::vec3> normals; // the unit normal of the glass at each texel
 	};
 	struct work
 	{
