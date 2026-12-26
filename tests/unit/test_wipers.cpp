@@ -382,40 +382,103 @@ TEST_CASE("wipers: a dragged handle takes a pneumatic wiper without its air to i
 	CHECK(wipers.Position(0) == 1.0);
 }
 
-TEST_CASE("wipers: a dragged handle doesn't move an electric wiper, nor a pneumatic one its air drives") {
-	auto electric{wipersOf(physics::WiperDrive::electric)};
-	electric.DragHandle(0, 0.5);
-	run(electric, cab1, 1.0);
-	CHECK(electric.Position(0) == 0.0);
-
-	auto pneumaticWipers{wipersOf(physics::WiperDrive::pneumatic)};
-	auto reference{wipersOf(physics::WiperDrive::pneumatic)};
-	pneumaticWipers.StepSelector(1);
-	reference.StepSelector(1);
-	pneumaticWipers.DragHandle(0, 0.5);
-	for (auto step{0}; step < 200; ++step) {
-		pneumaticWipers.Update(cab1, 0.02);
-		reference.Update(cab1, 0.02);
-		REQUIRE(pneumaticWipers.Position(0) == reference.Position(0));
+TEST_CASE("wipers: a dragged handle doesn't move a wiper its motor or its air drives") {
+	for (auto const drive : {physics::WiperDrive::electric, physics::WiperDrive::pneumatic}) {
+		CAPTURE(static_cast<int>(drive));
+		auto wipers{wipersOf(drive)};
+		auto reference{wipersOf(drive)};
+		wipers.StepSelector(3);
+		reference.StepSelector(3);
+		wipers.DragHandle(0, 0.5);
+		for (auto step{0}; step < 200; ++step) {
+			wipers.Update(cab1, 0.02);
+			reference.Update(cab1, 0.02);
+			REQUIRE(wipers.Position(0) == reference.Position(0));
+		}
 	}
 }
 
-TEST_CASE("wipers: the handle doesn't move an electric wiper, nor a pneumatic one its air drives") {
-	auto electric{wipersOf(physics::WiperDrive::electric)};
-	electric.HoldHandle(0, true);
-	run(electric, cab1, 1.0);
-	CHECK(electric.Position(0) == 0.0);
-
-	auto pneumaticWipers{wipersOf(physics::WiperDrive::pneumatic)};
-	auto reference{wipersOf(physics::WiperDrive::pneumatic)};
-	pneumaticWipers.StepSelector(1);
-	reference.StepSelector(1);
-	pneumaticWipers.HoldHandle(0, true);
-	for (auto step{0}; step < 200; ++step) {
-		pneumaticWipers.Update(cab1, 0.02);
-		reference.Update(cab1, 0.02);
-		REQUIRE(pneumaticWipers.Position(0) == reference.Position(0));
+TEST_CASE("wipers: the handle doesn't move a wiper its motor or its air drives") {
+	for (auto const drive : {physics::WiperDrive::electric, physics::WiperDrive::pneumatic}) {
+		CAPTURE(static_cast<int>(drive));
+		auto wipers{wipersOf(drive)};
+		auto reference{wipersOf(drive)};
+		wipers.StepSelector(3);
+		reference.StepSelector(3);
+		wipers.HoldHandle(0, true);
+		for (auto step{0}; step < 200; ++step) {
+			wipers.Update(cab1, 0.02);
+			reference.Update(cab1, 0.02);
+			REQUIRE(wipers.Position(0) == reference.Position(0));
+		}
 	}
+}
+
+TEST_CASE("wipers: the handle moves an electric wiper switched off, and its motor leaves it where the handle does") {
+	auto wipers{wipersOf(physics::WiperDrive::electric)};
+	wipers.config.manualStrokeTime = 1.0;
+	// held, it strokes out and back as a pneumatic one does
+	wipers.HoldHandle(0, true);
+	run(wipers, cab1, 0.5, 0.01);
+	CHECK(wipers.Position(0) == doctest::Approx(0.5).epsilon(0.03));
+	CHECK(wipers.Position(1) == 0.0);
+	wipers.HoldHandle(0, false);
+	run(wipers, cab1, 2.0, 0.01);
+	CHECK(wipers.Position(0) == 0.0);
+	// dragged out and let go: the motor doesn't park it
+	wipers.DragHandle(0, 0.4);
+	run(wipers, cab1, 1.0, 0.01);
+	wipers.DragHandle(0, std::nullopt);
+	run(wipers, cab1, 3.0, 0.01);
+	CHECK(wipers.Position(0) == doctest::Approx(0.4));
+}
+
+TEST_CASE("wipers: an electric wiper left out of the park position by hand works again only once the handle brings it back") {
+	auto wipers{wipersOf(physics::WiperDrive::electric)};
+	wipers.config.manualStrokeTime = 1.0;
+	wipers.DragHandle(0, 0.4);
+	run(wipers, cab1, 1.0, 0.01);
+	wipers.DragHandle(0, std::nullopt);
+	// switched on, the motor leaves it, and works the others
+	wipers.StepSelector(3);
+	run(wipers, cab1, 2.0, 0.01);
+	CHECK(wipers.Position(0) == doctest::Approx(0.4));
+	auto moved{false};
+	for (auto step{0}; step < 100; ++step) {
+		wipers.Update(cab1, 0.01);
+		moved = moved || wipers.Position(1) > 0.0;
+	}
+	CHECK(moved);
+	// its handle still moves it, back to the park position
+	wipers.DragHandle(0, 0.0);
+	for (auto step{0}; step < 100 && wipers.Position(0) > 0.0; ++step) {
+		wipers.Update(cab1, 0.01);
+	}
+	REQUIRE(wipers.Position(0) == 0.0);
+	// there the motor takes it again, though the handle is still held at the park position
+	moved = false;
+	for (auto step{0}; step < 100; ++step) {
+		wipers.Update(cab1, 0.01);
+		moved = moved || wipers.Position(0) > 0.0;
+	}
+	CHECK(moved);
+}
+
+TEST_CASE("wipers: an electric wiper switched off out of the park position without its handle goes back there") {
+	auto wipers{wipersOf(physics::WiperDrive::electric)};
+	wipers.StepSelector(3);
+	run(wipers, cab1, 0.3);
+	REQUIRE(wipers.Position(0) > 0.0);
+	wipers.StepSelector(-3);
+	// the motor parks it: the handle doesn't move it meanwhile
+	wipers.HoldHandle(0, true);
+	auto last{wipers.Position(0)};
+	for (auto step{0}; step < 200 && wipers.Position(0) > 0.0; ++step) {
+		wipers.Update(cab1, 0.01);
+		REQUIRE(wipers.Position(0) <= last);
+		last = wipers.Position(0);
+	}
+	CHECK(wipers.Position(0) == 0.0);
 }
 
 TEST_CASE("wipers: a pneumatic wiper moving tells the vehicle its air works, an electric one doesn't") {

@@ -134,12 +134,14 @@ class Wipers
 	// or pneumatic
 	bool const &IsCutOff(int wiper) const { return cutOff[wiper]; }
 	void ToggleCutOff(int wiper) { cutOff[wiper] = !cutOff[wiper]; }
-	// the handle on the drive of a pneumatic wiper held: it strokes out and back while held, and ends the stroke it is on
-	// when let go. only a pneumatic wiper whose air doesn't drive it now moves by hand
+	// the handle on the drive of a wiper held: it strokes out and back while held, and ends the stroke it is on when let go.
+	// a pneumatic wiper moves by hand only while its air doesn't drive it, an electric one only while its motor neither works
+	// nor parks it; an electric wiper left out of the park position by hand stays there, and its motor takes it again only
+	// once the handle has brought it back to the park position
 	void HoldHandle(int wiper, bool state) { handleHeld[wiper] = state; }
 	// the handle dragged with the mouse (drag: of its wiperNdrive: in the .mmd) towards the given position, 0 parked .. 1 at
 	// the far end: the wiper follows it no faster than a stroke in ManualTime, and stays where the handle is let go (nullopt).
-	// as the handle held, it moves only a pneumatic wiper whose air doesn't drive it now
+	// it moves a wiper when the handle held would
 	void DragHandle(int wiper, std::optional<double> position) { handleDrag[wiper] = position; }
 	// the reducer valves of pneumatic wipers (ReducerMax), one for each wiper (under Control=Groups one for each group), set
 	// by its knob (0 .. controlCount - 1) from 0 (closed) to 1 (its full outlet); a wiper past the knobs goes on a reducer
@@ -184,7 +186,8 @@ class Wipers
 		double outTimer{0.0}; // since it was last parked [s]
 		double parkTimer{0.0}; // since it was last at the far end [s]
 		int workingPosition{0}; // the switch position an electric wiper works by, taken in the park position
-		Handle handle{Handle::none}; // the stroke by hand of a pneumatic wiper
+		Handle handle{Handle::none}; // the stroke by hand
+		bool byHand{false}; // an electric wiper left out of the park position by hand: its motor leaves it there
 	};
 
 	int currentPosition(int wiper) const
@@ -198,6 +201,10 @@ class Wipers
 	WiperMotion stepDriven(Arm &arm, int wiper, bool active, double dt, double slowdown) const;
 	void stepByHand(Arm &arm, bool held, double dt) const;
 	void stepDragged(Arm &arm, double target, double dt) const;
+	// whether the handle moves an electric wiper now: its motor neither works nor parks it
+	bool electricByHand(Arm const &arm, int wiper, bool active) const;
+	// the wiper moved by its handle, dragged or held
+	void stepHandle(Arm &arm, int wiper, double dt) const;
 
 	std::vector<Arm> arms;
 	std::vector<WiperMotion> motions;
