@@ -9,6 +9,7 @@ http://mozilla.org/MPL/2.0/.
 
 #include "stdafx.h"
 #include "world/powerline_pole.h"
+#include "utilities/Globals.h"
 
 #include "model/AnimModel.h"
 #include "scene/scenelayers.h"
@@ -66,12 +67,13 @@ std::vector<std::filesystem::path> besideCatalogues()
 	std::error_code error;
 	std::filesystem::recursive_directory_iterator walk{paths::models, std::filesystem::directory_options::follow_directory_symlink | std::filesystem::directory_options::skip_permission_denied,
 	                                                   error};
-	for (; !error && walk != std::filesystem::recursive_directory_iterator{}; walk.increment(error))
+	while (!error && walk != std::filesystem::recursive_directory_iterator{})
 	{
 		if (walk.depth() >= besideDepth)
 			walk.disable_recursion_pending();
 		if (walk->path().filename() == std::filesystem::path{besideName} && walk->is_regular_file(error))
 			found.push_back(walk->path());
+		walk.increment(error);
 	}
 	std::ranges::sort(found);
 	return found;
@@ -460,7 +462,7 @@ bool powerpole_node::ImportFrom(cParser &Input, glm::dvec3 const &Offset)
 {
 	if (std::string error; false == powerline::ReadPole(Input, Offset, entry, error))
 	{
-		ErrorLog(std::format(R"(Bad scenario: power pole "{}" in file "{}" (line {}): {})", m_name, Input.Name(), Input.Line(), error));
+		ErrorLog(std::format(R"(Bad scenario: power pole "{}" in {}: {})", m_name, Input.Place(Input.Line()), error));
 		return false;
 	}
 	// world.planet: the entry stays in the axes of the scenery, where the lines find the fixings of the pole; its model is put onto the

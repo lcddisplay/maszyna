@@ -55,7 +55,7 @@ glm::dvec3 point_of(TSegment const &Segment, double const Distance)
 // the track goes on there for the camera: there is one, it wasn't removed, it isn't a crossroads of roads
 bool passable(TTrack const *Track)
 {
-	return Track != nullptr && false == Track->m_editorremoved && Track->eType != tt_Cross && segment({const_cast<TTrack *>(Track), Track->eType == tt_Switch ? 0 : -1, 0.0}) != nullptr;
+	return Track != nullptr && false == Track->m_editorremoved && Track->eType != tt_Cross && segment(*Track, 0) != nullptr;
 }
 
 // the path of a switch entered from its frog: the one whose end at Point2 is nearest to where the camera came from
@@ -112,13 +112,16 @@ bool cross_joint(place &Place, int &Direction, int const Choice, bool &Facing)
 
 } // namespace
 
+TSegment *segment(TTrack const &Track, int const Path)
+{
+	if (Track.eType == tt_Switch)
+		return Track.SwitchExtension != nullptr ? Track.path_segment(std::clamp(Path, 0, 1)) : nullptr;
+	return Track.Segment.get();
+}
+
 TSegment *segment(place const &Place)
 {
-	if (Place.track == nullptr)
-		return nullptr;
-	if (Place.track->eType == tt_Switch)
-		return Place.track->SwitchExtension != nullptr ? Place.track->path_segment(std::clamp(Place.path, 0, 1)) : nullptr;
-	return Place.track->Segment.get();
+	return Place.track != nullptr ? segment(*Place.track, Place.path) : nullptr;
 }
 
 bool frame(place const &Place, glm::dvec3 &Point, glm::dvec3 &Forward)
@@ -126,16 +129,21 @@ bool frame(place const &Place, glm::dvec3 &Point, glm::dvec3 &Forward)
 	auto const *path{segment(Place)};
 	if (path == nullptr)
 		return false;
-	auto const length{path->GetLength()};
-	Point = point_of(*path, Place.s);
+	frame(*path, Place.s, Point, Forward);
+	return true;
+}
+
+void frame(TSegment const &Path, double const Distance, glm::dvec3 &Point, glm::dvec3 &Forward)
+{
+	auto const length{Path.GetLength()};
+	Point = point_of(Path, Distance);
 	// the direction from two points around the place, the same on any kind of path
 	auto const step{std::min(0.5, std::max(length * 0.5, 1e-3))};
-	auto const from{std::max(0.0, Place.s - step)};
-	auto const to{std::min(length, Place.s + step)};
-	Forward = to > from ? point_of(*path, to) - point_of(*path, from) : glm::dvec3{0.0, 0.0, 1.0};
+	auto const from{std::max(0.0, Distance - step)};
+	auto const to{std::min(length, Distance + step)};
+	Forward = to > from ? point_of(Path, to) - point_of(Path, from) : glm::dvec3{0.0, 0.0, 1.0};
 	auto const size{glm::length(Forward)};
 	Forward = size > 1e-9 ? Forward / size : glm::dvec3{0.0, 0.0, 1.0};
-	return true;
 }
 
 int switch_path(TTrack const &Switch, int const Choice)
@@ -237,14 +245,15 @@ double nearest_distance(TSegment const &Segment, glm::dvec3 const &Point)
 	auto low{std::max(0.0, best - step)};
 	auto high{std::min(length, best + step)};
 	constexpr double ratio{0.6180339887498949};
-	for (int i = 0; i < 40 && high - low > 1e-4; ++i)
+	int i{0};
+	while (i < 40 && high - low > 1e-4)
 	{
 		auto const a{high - ratio * (high - low)};
-		auto const b{low + ratio * (high - low)};
-		if (off(a) < off(b))
+		if (auto const b{low + ratio * (high - low)}; off(a) < off(b))
 			high = b;
 		else
 			low = a;
+		++i;
 	}
 	return 0.5 * (low + high);
 }
@@ -273,16 +282,26 @@ char const *turn_name(TTrack const &Switch, int const Path)
 		return STR_C("straight on");
 	glm::dvec3 start;
 	glm::dvec3 forward;
-	track_ride_walk::frame({const_cast<TTrack *>(&Switch), Path, 0.0}, start, forward);
+	track_ride_walk::frame(*path, 0.0, start, forward);
 	glm::dvec3 end;
 	glm::dvec3 ignored;
-	track_ride_walk::frame({const_cast<TTrack *>(&Switch), Path, path->GetLength()}, end, ignored);
+	track_ride_walk::frame(*path, path->GetLength(), end, ignored);
 	glm::dvec3 otherend;
-	track_ride_walk::frame({const_cast<TTrack *>(&Switch), 1 - Path, other->GetLength()}, otherend, ignored);
+	track_ride_walk::frame(*other, other->GetLength(), otherend, ignored);
 	if (track_ride_walk::switch_path(Switch, 0) == Path)
 		return STR_C("straight on");
 	auto const right{plan_right(forward)};
 	return glm::dot(end - otherend, right) > 0.0 ? STR_C("to the right") : STR_C("to the left");
+}
+
+// the paths the switches of the scenery are set to, for the self-test: walking along mustn't throw them
+std::string switch_states()
+{
+	std::string text;
+	for (auto const *track : simulation::Paths.sequence())
+		if (track != nullptr && track->eType == tt_Switch && track->SwitchExtension != nullptr)
+			text += std::to_string(track->SwitchExtension->CurrentIndex);
+	return text;
 }
 
 } // namespace
@@ -622,104 +641,114 @@ void track_ride::draw_hud() const
 	row(keys, IM_COL32(0, 0, 0, 120), IM_COL32(220, 220, 220, 210));
 }
 
+void track_ride::selftest_report(char const *What) const
+{
+	if (false == active())
+	{
+		WriteLog(format("SELFTEST %s: not riding", What));
+		return;
+	}
+	auto const at{rail_point()};
+	WriteLog(format("SELFTEST %s: %s path %d s %.3f direction %d speed %.2f choice %d at %.3f %.3f %.3f", What, m_place.track->name().c_str(), m_place.path, m_place.s, m_direction, m_speed, m_choice, at.x, at.y, at.z));
+}
+
+void track_ride::selftest_ride(std::istringstream &Words)
+{
+	// ride <track> [path] [s]: onto the track at the distance, looking towards the growing distance
+	std::string name;
+	int path{0};
+	double s{0.0};
+	Words >> name >> path >> s;
+	auto *track{simulation::Paths.find(name)};
+	track_ride_walk::place place{track, track != nullptr && track->eType == tt_Switch ? path : -1, 0.0};
+	auto const *segment{track_ride_walk::segment(place)};
+	if (segment == nullptr || false == enter(track, path, glm::dvec3{0.0}, glm::dvec3{0.0, 0.0, 1.0}, true))
+	{
+		WriteLog("SELFTEST ride " + name + ": no such track");
+		return;
+	}
+	m_place.s = std::clamp(s, 0.0, segment->GetLength());
+	m_direction = 1;
+	selftest_report("ride");
+}
+
+void track_ride::selftest_walk(std::istringstream &Words)
+{
+	// ridewalk <metres> [choice]: the place moved ahead by the distance (negative: back), the switches and tracks logged
+	// before and after, they mustn't change
+	double metres{0.0};
+	int choice{0};
+	Words >> metres >> choice;
+	if (false == active())
+	{
+		selftest_report("ridewalk");
+		return;
+	}
+	auto const before{switch_states()};
+	int flips{0};
+	bool facing{false};
+	auto const halted{track_ride_walk::walk(m_place, m_direction * metres, choice, flips, facing)};
+	if (flips % 2 != 0)
+		m_direction = -m_direction;
+	WriteLog(format("SELFTEST ridewalk %.3f choice %d: flips %d facing %d %s, switches %s", metres, choice, flips, facing ? 1 : 0, halted == track_ride_walk::halt::end ? "halted at an end" : "on the way", before == switch_states() ? "kept" : "THROWN"));
+	selftest_report("ridewalk");
+}
+
+void track_ride::selftest_jump(std::istringstream &Words)
+{
+	// ridejump <-1|1>: to the track alongside on the left or the right of the way ahead
+	int side{1};
+	Words >> side;
+	glm::dvec3 point;
+	glm::dvec3 forward;
+	if (false == track_ride_walk::frame(m_place, point, forward))
+	{
+		selftest_report("ridejump");
+		return;
+	}
+	auto const jumped{jump_side(side, forward * static_cast<double>(m_direction))};
+	WriteLog(format("SELFTEST ridejump %d: %s", side, jumped ? "jumped" : "no track alongside"));
+	selftest_report("ridejump");
+}
+
 editor_selftest_result track_ride::selftest(std::string const &Command, std::istringstream &Words)
 {
-	auto const report = [this](char const *What) {
-		if (false == active())
-		{
-			WriteLog(format("SELFTEST %s: not riding", What));
-			return;
-		}
-		auto const at{rail_point()};
-		WriteLog(format("SELFTEST %s: %s path %d s %.3f direction %d speed %.2f choice %d at %.3f %.3f %.3f", What, m_place.track->name().c_str(), m_place.path, m_place.s, m_direction, m_speed, m_choice, at.x, at.y, at.z));
-	};
+	using enum editor_selftest_result;
 	if (Command == "ride")
 	{
-		// ride <track> [path] [s]: onto the track at the distance, looking towards the growing distance
-		std::string name;
-		int path{0};
-		double s{0.0};
-		Words >> name >> path >> s;
-		auto *track{simulation::Paths.find(name)};
-		track_ride_walk::place place{track, track != nullptr && track->eType == tt_Switch ? path : -1, 0.0};
-		auto const *segment{track_ride_walk::segment(place)};
-		if (segment == nullptr || false == enter(track, path, glm::dvec3{0.0}, glm::dvec3{0.0, 0.0, 1.0}, true))
-		{
-			WriteLog("SELFTEST ride " + name + ": no such track");
-			return editor_selftest_result::handled;
-		}
-		m_place.s = std::clamp(s, 0.0, segment->GetLength());
-		m_direction = 1;
-		report("ride");
-		return editor_selftest_result::handled;
+		selftest_ride(Words);
+		return handled;
 	}
 	if (Command == "ridewalk")
 	{
-		// ridewalk <metres> [choice]: the place moved ahead by the distance (negative: back), the switches and tracks logged
-		// before and after, they mustn't change
-		double metres{0.0};
-		int choice{0};
-		Words >> metres >> choice;
-		if (false == active())
-		{
-			report("ridewalk");
-			return editor_selftest_result::handled;
-		}
-		auto const states = [] {
-			std::string text;
-			for (auto *track : simulation::Paths.sequence())
-				if (track != nullptr && track->eType == tt_Switch && track->SwitchExtension != nullptr)
-					text += std::to_string(track->SwitchExtension->CurrentIndex);
-			return text;
-		};
-		auto const before{states()};
-		int flips{0};
-		bool facing{false};
-		auto const halted{track_ride_walk::walk(m_place, m_direction * metres, choice, flips, facing)};
-		if (flips % 2 != 0)
-			m_direction = -m_direction;
-		WriteLog(format("SELFTEST ridewalk %.3f choice %d: flips %d facing %d %s, switches %s", metres, choice, flips, facing ? 1 : 0, halted == track_ride_walk::halt::end ? "halted at an end" : "on the way", before == states() ? "kept" : "THROWN"));
-		report("ridewalk");
-		return editor_selftest_result::handled;
+		selftest_walk(Words);
+		return handled;
 	}
 	if (Command == "ridejump")
 	{
-		// ridejump <-1|1>: to the track alongside on the left or the right of the way ahead
-		int side{1};
-		Words >> side;
-		glm::dvec3 point;
-		glm::dvec3 forward;
-		if (false == track_ride_walk::frame(m_place, point, forward))
-		{
-			report("ridejump");
-			return editor_selftest_result::handled;
-		}
-		auto const jumped{jump_side(side, forward * static_cast<double>(m_direction))};
-		WriteLog(format("SELFTEST ridejump %d: %s", side, jumped ? "jumped" : "no track alongside"));
-		report("ridejump");
-		return editor_selftest_result::handled;
+		selftest_jump(Words);
+		return handled;
 	}
 	if (Command == "rideahead")
 	{
 		// rideahead: the switch ahead entered from its blades and the path the camera would take there
 		double distance{0.0};
-		auto *ahead{active() ? track_ride_walk::facing_switch_ahead(m_place, m_direction, switch_reach, distance) : nullptr};
-		if (ahead == nullptr)
+		if (auto const *ahead{active() ? track_ride_walk::facing_switch_ahead(m_place, m_direction, switch_reach, distance) : nullptr}; ahead == nullptr)
 			WriteLog("SELFTEST rideahead: no switch ahead");
 		else
 			WriteLog(format("SELFTEST rideahead: %s in %.2f m, straight path %d", ahead->name().c_str(), distance, track_ride_walk::switch_path(*ahead, 0)));
-		return editor_selftest_result::handled;
+		return handled;
 	}
 	if (Command == "rideprobe")
 	{
-		report("rideprobe");
-		return editor_selftest_result::handled;
+		selftest_report("rideprobe");
+		return handled;
 	}
 	if (Command == "rideleave")
 	{
 		leave();
 		WriteLog("SELFTEST rideleave");
-		return editor_selftest_result::handled;
+		return handled;
 	}
-	return editor_selftest_result::unhandled;
+	return unhandled;
 }

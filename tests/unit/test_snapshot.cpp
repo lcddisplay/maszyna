@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "doctest.h"
+#include "scratch.h"
 
 #include "physics/bufferstop.h"
 #include "simulation/simulationsnapshot.h"
@@ -25,7 +26,7 @@ namespace snapshot = simulation::snapshot;
 snapshot::document sample()
 {
 	snapshot::document document;
-	document.add("snapshot", "1").set("scenery", "td.scn").set("seed", 1234567890U).set("tracks", 812);
+	document.add("snapshot", std::to_string(snapshot::format_version)).set("scenery", "td.scn").set("seed", 1234567890U).set("tracks", 812);
 	document.add("time", "now").set("year", 2026).set("month", 11).set("day", 18).set("hour", 10).set("minute", 32).set("second", 15.125);
 	document.add("memcell", "sem_a").set("text", "SetVelocity").set("value1", 40.0).set("value2", -1.0);
 	document.add("memcell", "status").set("text", "").set("value1", 0.1).set("value2", 1e-300);
@@ -227,12 +228,11 @@ TEST_CASE("snapshot: the reader says what's wrong with a damaged file and keeps 
 	}
 	SUBCASE("newer version")
 	{
-		// not a damage: a reader takes what it knows of it
+		// it may hold a state this reader knows nothing of
 		auto const read{snapshot::parse("snapshot 99 endsnapshot")};
 		CHECK(read.version() == 99);
-		CHECK(read.problems.empty());
-		REQUIRE(read.warnings.size() == 1);
-		CHECK(read.warnings[0].find("99") != std::string::npos);
+		REQUIRE(read.problems.size() == 1);
+		CHECK(read.problems[0].find("version 99") != std::string::npos);
 	}
 	SUBCASE("missing file")
 	{
@@ -867,10 +867,21 @@ TEST_CASE("snapshot: a damaged file isn't put over the scenery unless that's for
 		CHECK_FALSE(snapshot::accepted(read, true));
 		CHECK_FALSE(snapshot::accepted(snapshot::load("no/such/file.snapshot"), true));
 	}
-	SUBCASE("a file of a newer version is used for what it holds that's known")
+	SUBCASE("a file of an older version is used")
 	{
-		auto const read{snapshot::parse("snapshot 2 endsnapshot memcell a text x endmemcell")};
+		auto const read{snapshot::parse("snapshot 1 endsnapshot memcell a text x endmemcell")};
+		CHECK(read.problems.empty());
+		REQUIRE(read.warnings.size() == 1);
+		CHECK(read.warnings[0].find("version 1") != std::string::npos);
 		CHECK(snapshot::accepted(read, false));
+		CHECK(snapshot::parse(text).warnings.empty());
+	}
+	SUBCASE("a file of a newer version is used only when it's forced, for what it holds that's known")
+	{
+		auto const read{snapshot::parse(std::format("snapshot {} endsnapshot memcell a text x endmemcell", snapshot::format_version + 1))};
+		CHECK_FALSE(snapshot::accepted(read, false));
+		CHECK(snapshot::accepted(read, true));
+		CHECK(read.find("memcell", "a") != nullptr);
 	}
 	SUBCASE("the switch which forces it, beside the file to load")
 	{
@@ -887,9 +898,8 @@ TEST_CASE("snapshot: a damaged file isn't put over the scenery unless that's for
 
 TEST_CASE("snapshot: a file is written whole or not at all")
 {
-	auto const folder{std::filesystem::path{EU07_UNIT_TESTS_SCRATCH} / "snapshot_write"};
-	std::filesystem::remove_all(folder);
-	std::filesystem::create_directories(folder);
+	test::scratch_folder const scratch{"snapshot_write"};
+	auto const &folder{scratch.root()};
 	auto const file{folder / "state.snapshot"};
 	auto const temporary{folder / "state.snapshot.tmp"};
 	auto const document{sample()};
@@ -927,7 +937,6 @@ TEST_CASE("snapshot: a file is written whole or not at all")
 		CHECK_FALSE(snapshot::write_file((folder / "no" / "such.snapshot").string(), document).empty());
 		CHECK_FALSE(std::filesystem::exists(folder / "no"));
 	}
-	std::filesystem::remove_all(folder);
 }
 
 TEST_CASE("snapshot: a vehicle put further than a metre from the place in the world its entry gives isn't where it was")
@@ -1085,9 +1094,8 @@ TEST_CASE("snapshot: the flank contacts going on come back, a vehicle of an olde
 
 TEST_CASE("snapshot: a snapshot saved where one of the same name is takes a name of its own")
 {
-	auto const folder{std::filesystem::path{EU07_UNIT_TESTS_SCRATCH} / "snapshot_names"};
-	std::filesystem::remove_all(folder);
-	std::filesystem::create_directories(folder);
+	test::scratch_folder const scratch{"snapshot_names"};
+	auto const &folder{scratch.root()};
 	auto const file{(folder / "td_2026-11-24_10-32-15.snapshot").generic_string()};
 	CHECK(snapshot::free_file(file) == file);
 	std::ofstream{file} << "snapshot 1 endsnapshot";
@@ -1099,7 +1107,6 @@ TEST_CASE("snapshot: a snapshot saved where one of the same name is takes a name
 	auto const bare{(folder / "state").generic_string()};
 	std::ofstream{bare} << "snapshot 1 endsnapshot";
 	CHECK(snapshot::free_file(bare) == bare + "_2");
-	std::filesystem::remove_all(folder);
 }
 
 TEST_CASE("snapshot: what a region let go of keeps reads back the same through the text of the file")

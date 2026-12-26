@@ -35,10 +35,14 @@ enum class halt
 	end, // the track ends there, or goes on into a crossroads of roads
 };
 
+// the path of the track, for a switch the one asked for
+TSegment *segment(TTrack const &Track, int Path);
 // the path the place is on
 TSegment *segment(place const &Place);
 // the point of the path and its unit direction towards the growing distance
 bool frame(place const &Place, glm::dvec3 &Point, glm::dvec3 &Forward);
+// the same at the distance from Point1 of the path
+void frame(TSegment const &Path, double Distance, glm::dvec3 &Point, glm::dvec3 &Forward);
 // the path of a switch taken from the blades: 0 the one going on straighter, 1 the other one
 int switch_path(TTrack const &Switch, int const Choice);
 // moves the place by Distance along the path (negative: towards Point1), over the joints to the next tracks; a switch
@@ -88,6 +92,11 @@ class track_ride final : public editor_tool
 	int look_direction(glm::dvec3 const &Look) const;
 	void cycle_choice();
 	glm::dvec3 rail_point() const;
+	// the commands of selftest()
+	void selftest_report(char const *What) const;
+	void selftest_ride(std::istringstream &Words);
+	void selftest_walk(std::istringstream &Words);
+	void selftest_jump(std::istringstream &Words);
 	// the steps of advance()
 	void advance_place(double const dt);
 	void update_kilometrage();

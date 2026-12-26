@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "doctest.h"
+#include "scratch.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -25,7 +26,7 @@ constexpr std::uint64_t region{0x0123456789abcdefULL};
 
 struct EventsScratch {
 	fs::path path;
-	explicit EventsScratch(std::string const &name) : path(fs::path{EU07_UNIT_TESTS_SCRATCH} / "package_events" / name) {
+	explicit EventsScratch(std::string const &name) : path(test::scratch_path("package_events_" + name)) {
 		fs::remove_all(path);
 		fs::create_directories(path);
 	}
@@ -358,4 +359,29 @@ TEST_CASE("the command line lists the events of a package, those of a filter onl
 	CHECK(package_tool::RunCommand({"events", (path / "package.eu07").string()}, {}, out, errors) == 0);
 	CHECK(std::ranges::count(out.str(), '\n') == 4);
 	CHECK(package_tool::RunCommand({"events"}, {}, out, errors) == 2);
+}
+
+TEST_CASE("a word is looked for in every part of a package") {
+	EventsScratch folder{"everywhere"};
+	auto const path{writePackage(folder.path)};
+	package_tool::Window window;
+	window.Open(path / "package.eu07");
+	window.ShowContents();
+	window.Search("EV_COPY");
+	CHECK(window.SearchEverywhere());
+	window.Search("a word nobody wrote");
+	CHECK_FALSE(window.SearchEverywhere());
+}
+
+TEST_CASE("the names of the events and of what uses them are kept as written, beside the ones the parser compares") {
+	std::vector<package_tool::EventStatement> events;
+	std::vector<package_tool::NodeMention> nodes;
+	package_tool::ScanText("event Mac_WjazdB multiple 0 none endevent\nevent \"Two Words\" multiple 0 none endevent\nnode -1 0 Tor_1 track normal end\ninclude Tpl/A.inc Mac_WjazdB end\n", events, nodes);
+	REQUIRE(events.size() == 2);
+	CHECK(events[0].name == "mac_wjazdb");
+	CHECK(events[0].written == "Mac_WjazdB");
+	CHECK(events[1].written == "Two Words");
+	REQUIRE(nodes.size() == 2);
+	CHECK(nodes[0].written == "Tor_1");
+	CHECK(nodes[1].written == "Tpl/A.inc");
 }

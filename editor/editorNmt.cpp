@@ -27,6 +27,7 @@ http://mozilla.org/MPL/2.0/.
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <optional>
 #include <charconv>
 #include <sstream>
 
@@ -87,7 +88,7 @@ bool write_file(fs::path const &Path, std::vector<std::uint8_t> const &Data)
 			return false;
 		}
 	}
-	fs::rename(temporary, Path, fault);
+	RenameHeld(temporary, Path, fault);
 	if (fault)
 	{
 		fs::remove(temporary, fault);
@@ -153,7 +154,7 @@ void regrid(int const From, int const To, double const East, double const North,
 }
 
 // paths are kept as UTF-8, as ImGui gives them
-fs::path from_utf8(std::string const &Text)
+fs::path from_utf8(std::string_view const Text)
 {
 	return fs::path(std::u8string(Text.begin(), Text.end()));
 }
@@ -232,8 +233,9 @@ std::shared_ptr<Square const> fill_foreign(std::shared_ptr<Square const> Square_
 	}
 	// the zeros made holes for the other sources, remembered to be put back where none of them has a height, and never let
 	// below 0 (the world model has the sea bottom: a lagoon at sea level would sink)
-	std::vector<char> zero(filled->heights.size(), 0);
-	for (std::size_t i = 0; i < filled->heights.size(); ++i)
+	auto const count{filled->heights.size()};
+	std::vector<char> zero(count, 0);
+	for (std::size_t i = 0; i < count; ++i)
 		if (filled->heights[i] == 0.f)
 		{
 			zero[i] = 1;
@@ -242,8 +244,9 @@ std::shared_ptr<Square const> fill_foreign(std::shared_ptr<Square const> Square_
 	editor_http::client client;
 	std::string error;
 	if (false == editor_foreign::terrain(client, filled->east, filled->north, filled->pixel, filled->width, filled->height, filled->heights, no_data, error, Stop))
-		WriteLog("Editor: NMT square at " + std::to_string(East) + "," + std::to_string(North) + ", the other sources: " + error, logtype::generic);
-	for (std::size_t i = 0; i < filled->heights.size(); ++i)
+		WriteLog(std::format("Editor: NMT square at {:f},{:f}, the other sources: {}", East, North, error), logtype::generic);
+	auto const filledCount{filled->heights.size()};
+	for (std::size_t i = 0; i < filledCount; ++i)
 		if (zero[i])
 			filled->heights[i] = valid(filled->heights[i]) ? std::max(filled->heights[i], 0.f) : 0.f;
 	if (std::ranges::none_of(filled->heights, valid))
@@ -295,7 +298,7 @@ void editor_nmt::place(double const North, double const East)
 	}
 }
 
-void editor_nmt::local(std::string const &Folder, double const Correction)
+void editor_nmt::local(std::string_view const Folder, double const Correction)
 {
 	{
 		std::scoped_lock lock{m_mutex};
@@ -321,116 +324,161 @@ std::string editor_nmt::local_status() const
 	return m_localstatus;
 }
 
+namespace
+{
+
+std::vector<std::string> ascFiles(fs::path const &Folder)
+{
+	std::error_code fault;
+	std::vector<std::string> files;
+	auto it{fs::recursive_directory_iterator(Folder, fs::directory_options::skip_permission_denied, fault)};
+	while (it != fs::recursive_directory_iterator())
+	{
+		if (fault)
+			break;
+		if (it->is_regular_file(fault) && lowercase(to_utf8(it->path().extension())) == ".asc")
+			files.push_back(to_utf8(it->path()));
+		it.increment(fault);
+	}
+	// where sheets overlap the one first by name is taken
+	std::ranges::sort(files);
+	return files;
+}
+
+// where a sheet may lie: one of the systems with one of the orders of the coordinates
+struct SheetGuess
+{
+	int zone;
+	bool swapped;
+	double east;
+	double north; // the middle in PUWG 1992
+};
+
+// the system the coordinates fit: 0 PUWG 1992, 5-8 the zones of PUWG 2000, below 0 none
+int zoneOf(double const East, double const North)
+{
+	if (East > 0.0 && East < 1000000.0 && North > 0.0 && North < 1000000.0)
+		return 0;
+	if (auto const millions{static_cast<int>(std::floor(East / 1000000.0))}; millions >= 5 && millions <= 8 && North > 5000000.0 && North < 6300000.0)
+		return millions;
+	return -1;
+}
+
+// the system and the order of the coordinates told apart: PUWG 1992 has both under a million, PUWG 2000 has the zone in
+// the millions of the easting; some tools write the northing first, as the surveyors do. of what fits, what lands
+// nearest the scenery
+template <typename Sheet> std::vector<SheetGuess> guessesOf(Sheet const &Item, double const X, double const Y)
+{
+	std::vector<SheetGuess> guesses;
+	for (auto const swapped : {false, true})
+	{
+		auto const east{swapped ? Y : X};
+		auto const north{swapped ? X : Y};
+		auto const zone{zoneOf(east, north)};
+		if (zone < 0)
+			continue;
+		double middleeast;
+		double middlenorth;
+		regrid(zone, 0, east + 0.5 * Item.columns * Item.cell, north + 0.5 * Item.rows * Item.cell, middleeast, middlenorth);
+		guesses.emplace_back(zone, swapped, middleeast, middlenorth);
+	}
+	return guesses;
+}
+
+// the extent in PUWG 1992 from its corners and the middles of its edges; a zone of 2000 turns the grid a little
+template <typename Sheet> void setExtent(Sheet &Item)
+{
+	Item.low_north = std::numeric_limits<double>::max();
+	Item.low_east = Item.low_north;
+	Item.high_north = std::numeric_limits<double>::lowest();
+	Item.high_east = Item.high_north;
+	for (int i = 0; i <= 2; ++i)
+		for (int j = 0; j <= 2; ++j)
+		{
+			double e;
+			double n;
+			regrid(Item.zone, 0, Item.east + 0.5 * i * Item.columns * Item.cell, Item.south + 0.5 * j * Item.rows * Item.cell, e, n);
+			Item.low_east = std::min(Item.low_east, e);
+			Item.high_east = std::max(Item.high_east, e);
+			Item.low_north = std::min(Item.low_north, n);
+			Item.high_north = std::max(Item.high_north, n);
+		}
+}
+
+template <typename Sheet> bool readGrid(std::string const &File, Sheet &Item, double &X, double &Y)
+{
+	std::ifstream input{from_utf8(File), std::ios::binary};
+	std::string text(4096, '\0');
+	input.read(text.data(), static_cast<std::streamsize>(text.size()));
+	text.resize(static_cast<std::size_t>(input.gcount()));
+	std::map<std::string, double, std::less<>> header;
+	if (std::size_t body; false == read_asc_header(text, header, body))
+	{
+		WriteLog("Editor: NMT sheet " + File + " skipped: not an ESRI ASCII grid", logtype::generic);
+		return false;
+	}
+	Item.file = File;
+	Item.cell = header["cellsize"];
+	Item.columns = static_cast<int>(header["ncols"]);
+	Item.rows = static_cast<int>(header["nrows"]);
+	if (header.contains("nodata_value"))
+		Item.nodata = header["nodata_value"];
+	X = header.contains("xllcorner") ? header["xllcorner"] : header["xllcenter"] - 0.5 * Item.cell;
+	Y = header.contains("yllcorner") ? header["yllcorner"] : header["yllcenter"] - 0.5 * Item.cell;
+	return false == (Item.cell <= 0.0 || Item.columns < 2 || Item.rows < 2);
+}
+
+} // namespace
+
+// the sheet of the file with its place told; false if it's of no use
+// NOTE: called with m_mutex held
+bool editor_nmt::place_sheet(std::string const &File, sheet &Item) const
+{
+	double x;
+	double y;
+	if (false == readGrid(File, Item, x, y))
+		return false;
+	auto const guesses{guessesOf(Item, x, y)};
+	if (guesses.empty())
+	{
+		WriteLog("Editor: NMT sheet " + File + " skipped: its coordinates are neither PUWG 1992 nor PUWG 2000", logtype::generic);
+		return false;
+	}
+	auto best{guesses.front()};
+	if (m_north != 0.0 || m_east != 0.0)
+		for (auto const &other : guesses)
+			if (std::hypot(other.east - m_east, other.north - m_north) < std::hypot(best.east - m_east, best.north - m_north))
+				best = other;
+	Item.zone = best.zone;
+	Item.east = best.swapped ? y : x;
+	Item.south = best.swapped ? x : y;
+	setExtent(Item);
+	return true;
+}
+
 // NOTE: called with m_mutex held
 void editor_nmt::index_sheets()
 {
 	m_sheets.clear();
 	m_indexednorth = m_north;
 	m_indexedeast = m_east;
-	std::error_code fault;
-	if (false == fs::is_directory(from_utf8(m_folder), fault))
+	if (std::error_code fault; false == fs::is_directory(from_utf8(m_folder), fault))
 	{
 		m_localstatus = STR("The folder isn't there");
 		return;
 	}
-	std::vector<std::string> files;
-	for (auto it{fs::recursive_directory_iterator(from_utf8(m_folder), fs::directory_options::skip_permission_denied, fault)}; it != fs::recursive_directory_iterator(); it.increment(fault))
-	{
-		if (fault)
-			break;
-		if (it->is_regular_file(fault) && lowercase(to_utf8(it->path().extension())) == ".asc")
-			files.push_back(to_utf8(it->path()));
-	}
 	// where sheets overlap the one first by name is taken
-	std::ranges::sort(files);
-	bool const placed{m_north != 0.0 || m_east != 0.0};
+	auto const files{ascFiles(from_utf8(m_folder))};
 	std::array<int, 9> counts{};
 	std::size_t skipped{0};
 	for (auto const &file : files)
 	{
-		std::ifstream input{from_utf8(file), std::ios::binary};
-		std::string text(4096, '\0');
-		input.read(text.data(), static_cast<std::streamsize>(text.size()));
-		text.resize(static_cast<std::size_t>(input.gcount()));
-		std::map<std::string, double, std::less<>> header;
-		std::size_t body;
-		if (false == read_asc_header(text, header, body))
-		{
-			++skipped;
-			WriteLog("Editor: NMT sheet " + file + " skipped: not an ESRI ASCII grid", logtype::generic);
-			continue;
-		}
 		sheet item;
-		item.file = file;
-		item.cell = header["cellsize"];
-		item.columns = static_cast<int>(header["ncols"]);
-		item.rows = static_cast<int>(header["nrows"]);
-		if (header.contains("nodata_value"))
-			item.nodata = header["nodata_value"];
-		auto const x{header.contains("xllcorner") ? header["xllcorner"] : header["xllcenter"] - 0.5 * item.cell};
-		auto const y{header.contains("yllcorner") ? header["yllcorner"] : header["yllcenter"] - 0.5 * item.cell};
-		if (item.cell <= 0.0 || item.columns < 2 || item.rows < 2)
+		if (false == place_sheet(file, item))
 		{
 			++skipped;
 			continue;
 		}
-		// the system and the order of the coordinates told apart: PUWG 1992 has both under a million, PUWG 2000 has the zone in
-		// the millions of the easting; some tools write the northing first, as the surveyors do. of what fits, what lands
-		// nearest the scenery
-		struct guess
-		{
-			int zone;
-			bool swapped;
-			double east;
-			double north; // the middle in PUWG 1992
-		};
-		std::vector<guess> guesses;
-		for (int swapped = 0; swapped < 2; ++swapped)
-		{
-			auto const east{swapped ? y : x};
-			auto const north{swapped ? x : y};
-			int zone{-1};
-			if (east > 0.0 && east < 1000000.0 && north > 0.0 && north < 1000000.0)
-				zone = 0;
-			else if (auto const millions{static_cast<int>(std::floor(east / 1000000.0))}; millions >= 5 && millions <= 8 && north > 5000000.0 && north < 6300000.0)
-				zone = millions;
-			if (zone < 0)
-				continue;
-			double middleeast;
-			double middlenorth;
-			regrid(zone, 0, east + 0.5 * item.columns * item.cell, north + 0.5 * item.rows * item.cell, middleeast, middlenorth);
-			guesses.emplace_back(zone, swapped != 0, middleeast, middlenorth);
-		}
-		if (guesses.empty())
-		{
-			++skipped;
-			WriteLog("Editor: NMT sheet " + file + " skipped: its coordinates are neither PUWG 1992 nor PUWG 2000", logtype::generic);
-			continue;
-		}
-		auto best{guesses.front()};
-		if (placed)
-			for (auto const &other : guesses)
-				if (std::hypot(other.east - m_east, other.north - m_north) < std::hypot(best.east - m_east, best.north - m_north))
-					best = other;
-		item.zone = best.zone;
-		item.east = best.swapped ? y : x;
-		item.south = best.swapped ? x : y;
-		// the extent in PUWG 1992 from its corners and the middles of its edges; a zone of 2000 turns the grid a little
-		item.low_north = std::numeric_limits<double>::max();
-		item.low_east = item.low_north;
-		item.high_north = std::numeric_limits<double>::lowest();
-		item.high_east = item.high_north;
-		for (int i = 0; i <= 2; ++i)
-			for (int j = 0; j <= 2; ++j)
-			{
-				double e;
-				double n;
-				regrid(item.zone, 0, item.east + 0.5 * i * item.columns * item.cell, item.south + 0.5 * j * item.rows * item.cell, e, n);
-				item.low_east = std::min(item.low_east, e);
-				item.high_east = std::max(item.high_east, e);
-				item.low_north = std::min(item.low_north, n);
-				item.high_north = std::max(item.high_north, n);
-			}
 		++counts[item.zone];
 		m_sheets.push_back(std::move(item));
 	}
@@ -445,6 +493,30 @@ void editor_nmt::index_sheets()
 	m_localstatus = status.str();
 	WriteLog("Editor: NMT sheets in " + m_folder + " - " + m_localstatus, logtype::generic);
 }
+
+namespace
+{
+
+// the numbers of the text into the heights in turn, up to the end of the text or to what is no number; those of no data are left
+void readHeights(char const *Cursor, char const *const End, double const Nodata, std::vector<float> &Heights)
+{
+	for (auto &value : Heights)
+	{
+		while (Cursor < End && (*Cursor == ' ' || *Cursor == '\t' || *Cursor == '\r' || *Cursor == '\n'))
+			++Cursor;
+		if (Cursor >= End)
+			return;
+		double number;
+		auto const parsed{std::from_chars(Cursor, End, number)};
+		if (parsed.ec != std::errc{})
+			return;
+		Cursor = parsed.ptr;
+		if (std::abs(number - Nodata) > 1e-3)
+			value = static_cast<float>(number);
+	}
+}
+
+} // namespace
 
 std::shared_ptr<std::vector<float> const> editor_nmt::sheet_heights(sheet const &Sheet)
 {
@@ -466,27 +538,94 @@ std::shared_ptr<std::vector<float> const> editor_nmt::sheet_heights(sheet const 
 	if (false == read_asc_header(text, header, at))
 		return nullptr;
 	auto heights{std::make_shared<std::vector<float>>(static_cast<std::size_t>(Sheet.columns) * Sheet.rows, no_data - 1.f)};
-	auto const *cursor{text.data() + at};
-	auto const *const end{text.data() + text.size()};
-	for (auto &value : *heights)
-	{
-		while (cursor < end && (*cursor == ' ' || *cursor == '\t' || *cursor == '\r' || *cursor == '\n'))
-			++cursor;
-		if (cursor >= end)
-			break;
-		double number;
-		auto const parsed{std::from_chars(cursor, end, number)};
-		if (parsed.ec != std::errc{})
-			break;
-		cursor = parsed.ptr;
-		if (std::abs(number - Sheet.nodata) > 1e-3)
-			value = static_cast<float>(number);
-	}
+	readHeights(text.data() + at, text.data() + text.size(), Sheet.nodata, *heights);
 	m_sheetheights.emplace_front(Sheet.file, heights);
 	while (m_sheetheights.size() > kept_sheets)
 		m_sheetheights.pop_back();
 	return heights;
 }
+
+namespace
+{
+
+// the places of the pixels of a square in the system of a sheet, worked out exactly on a coarse net and between its knots along
+// straight lines: over 50 m the turn of a zone of 2000 against 1992 bends nothing
+struct PlaceNet
+{
+	static int constexpr knots{50};
+	int pixels;
+	int net;
+	std::vector<glm::dvec2> places;
+
+	PlaceNet(int const Zone, double const East, double const North, int const Pixels) : pixels{Pixels}, net{Pixels / knots + 2}, places(static_cast<std::size_t>(net) * net)
+	{
+		for (int j = 0; j < net; ++j)
+			for (int i = 0; i < net; ++i)
+				regrid(0, Zone, East + std::min(i * knots, pixels), North - std::min(j * knots, pixels), places[j * net + i].x, places[j * net + i].y);
+	}
+
+	// the middle of the pixel on the net
+	glm::dvec2 at(int const Column, int const Row) const
+	{
+		auto const u{(Column + 0.5) / knots};
+		auto const v{(Row + 0.5) / knots};
+		auto const i{std::min(static_cast<int>(u), net - 2)};
+		auto const j{std::min(static_cast<int>(v), net - 2)};
+		// the knots lie every 50 px but the last one at the edge
+		auto const spanu{std::min((i + 1) * knots, pixels) - i * knots};
+		auto const spanv{std::min((j + 1) * knots, pixels) - j * knots};
+		auto const fu{(Column + 0.5 - i * knots) / spanu};
+		auto const fv{(Row + 0.5 - j * knots) / spanv};
+		return (places[j * net + i] * (1.0 - fu) + places[j * net + i + 1] * fu) * (1.0 - fv) + (places[(j + 1) * net + i] * (1.0 - fu) + places[(j + 1) * net + i + 1] * fu) * fv;
+	}
+};
+
+// the height of the sheet at the place in its system; nothing out of it or where it has none
+template <typename Sheet> std::optional<float> sheetHeight(Sheet const &Item, std::vector<float> const &Heights, glm::dvec2 const &Place)
+{
+	auto const at = [&Item, &Heights](int const C, int const R) { return Heights[static_cast<std::size_t>(R) * Item.columns + C]; };
+	auto const top{Item.south + Item.rows * Item.cell};
+	auto const c{(Place.x - Item.east) / Item.cell - 0.5};
+	auto const r{(top - Place.y) / Item.cell - 0.5};
+	if (c < -0.5 || r < -0.5 || c > Item.columns - 0.5 || r > Item.rows - 0.5)
+		return std::nullopt;
+	auto const c0{std::clamp(static_cast<int>(std::floor(c)), 0, Item.columns - 2)};
+	auto const r0{std::clamp(static_cast<int>(std::floor(r)), 0, Item.rows - 2)};
+	auto const fc{std::clamp(c - c0, 0.0, 1.0)};
+	auto const fr{std::clamp(r - r0, 0.0, 1.0)};
+	std::array<float, 4> const corners{at(c0, r0), at(c0 + 1, r0), at(c0, r0 + 1), at(c0 + 1, r0 + 1)};
+	if (std::ranges::all_of(corners, [](float const Value) { return Value > no_data; }))
+		return static_cast<float>((corners[0] * (1.0 - fc) + corners[1] * fc) * (1.0 - fr) + (corners[2] * (1.0 - fc) + corners[3] * fc) * fr);
+	auto const value{corners[(fr > 0.5 ? 2 : 0) + (fc > 0.5 ? 1 : 0)]};
+	if (value <= no_data)
+		return std::nullopt;
+	return value;
+}
+
+// the pixels of the square not filled yet from the sheet; true if it has a height for any of them
+template <typename Square, typename Sheet> bool fillFrom(Square &Out, std::vector<char> &Filled, Sheet const &Item, std::vector<float> const &Heights, double const Correction)
+{
+	PlaceNet const net{Item.zone, Out.east, Out.north, Out.width};
+	int const rows{Out.height};
+	int const columns{Out.width};
+	bool any{false};
+	for (int row = 0; row < rows; ++row)
+		for (int column = 0; column < columns; ++column)
+		{
+			auto const index{static_cast<std::size_t>(row) * columns + column};
+			if (Filled[index])
+				continue;
+			auto const value{sheetHeight(Item, Heights, net.at(column, row))};
+			if (false == value.has_value())
+				continue;
+			Out.heights[index] = static_cast<float>(*value + Correction);
+			Filled[index] = 1;
+			any = true;
+		}
+	return any;
+}
+
+} // namespace
 
 std::shared_ptr<editor_nmt::square> editor_nmt::fetch_local(key const &Key, bool &Missing)
 {
@@ -519,57 +658,8 @@ std::shared_ptr<editor_nmt::square> editor_nmt::fetch_local(key const &Key, bool
 	for (auto const &item : sheets)
 	{
 		auto const heights{sheet_heights(item)};
-		if (heights == nullptr)
-			continue;
-		// the place in the sheet worked out exactly on a coarse net and between its knots along straight lines: over 50 m the
-		// turn of a zone of 2000 against 1992 bends nothing
-		int constexpr knots{50};
-		auto const net{pixels / knots + 2};
-		std::vector<glm::dvec2> places(static_cast<std::size_t>(net) * net);
-		for (int j = 0; j < net; ++j)
-			for (int i = 0; i < net; ++i)
-				regrid(0, item.zone, result->east + std::min(i * knots, pixels), result->north - std::min(j * knots, pixels), places[j * net + i].x, places[j * net + i].y);
-		auto const top{item.south + item.rows * item.cell};
-		auto const at = [&](int const C, int const R) { return (*heights)[static_cast<std::size_t>(R) * item.columns + C]; };
-		for (int row = 0; row < pixels; ++row)
-			for (int column = 0; column < pixels; ++column)
-			{
-				auto const index{static_cast<std::size_t>(row) * pixels + column};
-				if (filled[index])
-					continue;
-				// the middle of the pixel on the net
-				auto const u{(column + 0.5) / knots};
-				auto const v{(row + 0.5) / knots};
-				auto const i{std::min(static_cast<int>(u), net - 2)};
-				auto const j{std::min(static_cast<int>(v), net - 2)};
-				// the knots lie every 50 px but the last one at the edge
-				auto const spanu{std::min((i + 1) * knots, pixels) - i * knots};
-				auto const spanv{std::min((j + 1) * knots, pixels) - j * knots};
-				auto const fu{(column + 0.5 - i * knots) / spanu};
-				auto const fv{(row + 0.5 - j * knots) / spanv};
-				auto const p{(places[j * net + i] * (1.0 - fu) + places[j * net + i + 1] * fu) * (1.0 - fv) + (places[(j + 1) * net + i] * (1.0 - fu) + places[(j + 1) * net + i + 1] * fu) * fv};
-				auto const c{(p.x - item.east) / item.cell - 0.5};
-				auto const r{(top - p.y) / item.cell - 0.5};
-				if (c < -0.5 || r < -0.5 || c > item.columns - 0.5 || r > item.rows - 0.5)
-					continue;
-				auto const c0{std::clamp(static_cast<int>(std::floor(c)), 0, item.columns - 2)};
-				auto const r0{std::clamp(static_cast<int>(std::floor(r)), 0, item.rows - 2)};
-				auto const fc{std::clamp(c - c0, 0.0, 1.0)};
-				auto const fr{std::clamp(r - r0, 0.0, 1.0)};
-				std::array<float, 4> const corners{at(c0, r0), at(c0 + 1, r0), at(c0, r0 + 1), at(c0 + 1, r0 + 1)};
-				float value;
-				if (std::all_of(std::begin(corners), std::end(corners), [](float const Value) { return Value > no_data; }))
-					value = static_cast<float>((corners[0] * (1.0 - fc) + corners[1] * fc) * (1.0 - fr) + (corners[2] * (1.0 - fc) + corners[3] * fc) * fr);
-				else
-				{
-					value = corners[(fr > 0.5 ? 2 : 0) + (fc > 0.5 ? 1 : 0)];
-					if (value <= no_data)
-						continue;
-				}
-				result->heights[index] = static_cast<float>(value + correction);
-				filled[index] = 1;
-				any = true;
-			}
+		if (heights != nullptr && fillFrom(*result, filled, item, *heights, correction))
+			any = true;
 	}
 	if (false == any)
 		return nullptr;
@@ -633,26 +723,26 @@ bool editor_nmt::request(glm::dvec2 const &Min, glm::dvec2 const &Max)
 	bool all{true};
 	{
 		std::scoped_lock lock{m_mutex};
-		auto const low{key_of(m_east - Max.x, m_north + Min.y)};
-		auto const high{key_of(m_east - Min.x, m_north + Max.y)};
-		auto const middle{key_of(m_east - 0.5 * (Min.x + Max.x), m_north + 0.5 * (Min.y + Max.y))};
+		auto const [lowEast, lowNorth]{key_of(m_east - Max.x, m_north + Min.y)};
+		auto const [highEast, highNorth]{key_of(m_east - Min.x, m_north + Max.y)};
+		auto const [middleEast, middleNorth]{key_of(m_east - 0.5 * (Min.x + Max.x), m_north + 0.5 * (Min.y + Max.y))};
 		auto const now{seconds()};
-		for (auto e = low.first; e <= high.first; ++e)
-			for (auto n = low.second; n <= high.second; ++n)
+		for (auto e = lowEast; e <= highEast; ++e)
+			for (auto n = lowNorth; n <= highNorth; ++n)
 			{
 				key const square{e, n};
-				if (auto const found{m_squares.find(square)}; found != m_squares.end())
-				{
-					if (false == found->second->failed || found->second->outside || now - found->second->failed_at < retry_after)
-						continue;
+				auto const found{m_squares.find(square)};
+				bool const known{found != m_squares.end()};
+				if (known && (false == found->second->failed || found->second->outside || now - found->second->failed_at < retry_after))
+					continue;
+				if (known)
 					m_squares.erase(found);
-				}
 				all = false;
 				if (false == m_queued.contains(square))
 					wanted.push_back(square);
 			}
-		std::ranges::sort(wanted, [&](key const &Left, key const &Right) {
-			auto const distance = [&](key const &Square) { return std::abs(Square.first - middle.first) + std::abs(Square.second - middle.second); };
+		std::ranges::sort(wanted, [centreEast = middleEast, centreNorth = middleNorth](key const &Left, key const &Right) {
+			auto const distance = [centreEast, centreNorth](key const &Square) { return std::abs(Square.first - centreEast) + std::abs(Square.second - centreNorth); };
 			return distance(Left) < distance(Right);
 		});
 		for (auto const &square : wanted)
@@ -677,7 +767,7 @@ void editor_nmt::start_workers()
 
 std::filesystem::path editor_nmt::file_of(key const &Key) const
 {
-	return cache_root() / (std::to_string(Key.first) + "_" + std::to_string(Key.second) + ".tif");
+	return cache_root() / std::format("{}_{}.tif", Key.first, Key.second);
 }
 
 void editor_nmt::prefetch(std::vector<glm::dvec2> const &Polygon)
@@ -724,10 +814,10 @@ std::size_t editor_nmt::waiting() const
 bool editor_nmt::retrying(glm::dvec2 const &Min, glm::dvec2 const &Max) const
 {
 	std::scoped_lock lock{m_mutex};
-	auto const low{key_of(m_east - Max.x, m_north + Min.y)};
-	auto const high{key_of(m_east - Min.x, m_north + Max.y)};
-	for (auto e = low.first; e <= high.first; ++e)
-		for (auto n = low.second; n <= high.second; ++n)
+	auto const [lowEast, lowNorth]{key_of(m_east - Max.x, m_north + Min.y)};
+	auto const [highEast, highNorth]{key_of(m_east - Min.x, m_north + Max.y)};
+	for (auto e = lowEast; e <= highEast; ++e)
+		for (auto n = lowNorth; n <= highNorth; ++n)
 			if (auto const found{m_squares.find({e, n})}; found != m_squares.end() && found->second->failed && false == found->second->outside)
 				return true;
 	return false;
@@ -777,52 +867,59 @@ void editor_nmt::clear()
 	m_squares.clear();
 }
 
+// waits for a square to fetch: one asked for, or one of the download area while none is. false: the end of the work
+bool editor_nmt::next_square(key &Square, bool &Prefetching, std::uint32_t &Generation)
+{
+	std::unique_lock lock{m_mutex};
+	auto const prefetchable = [this]() { return false == m_prefetch_paused && (false == m_prefetch_again.empty() || m_prefetch_next < m_prefetch.size()); };
+	m_wake.wait(lock, [this, &prefetchable]() { return m_stop || false == m_queue.empty() || prefetchable(); });
+	if (m_stop)
+		return false;
+	Prefetching = m_queue.empty();
+	if (false == Prefetching)
+	{
+		Square = m_queue.front();
+		m_queue.pop_front();
+		return true;
+	}
+	// a square of the download area, while none is asked for; one broken off before first
+	if (false == m_prefetch_again.empty())
+	{
+		Square = m_prefetch_again.front();
+		m_prefetch_again.pop_front();
+	}
+	else
+		Square = m_prefetch[m_prefetch_next++];
+	Generation = m_prefetch_generation;
+	return true;
+}
+
+// a square of the download area put into the disk cache only, the file there not read
+void editor_nmt::prefetch_square(key const &Square, std::uint32_t const Generation)
+{
+	std::error_code fault;
+	std::string error;
+	bool yielded{false};
+	auto const ok{fs::exists(file_of(Square), fault) || false == fetch(Square, error, &yielded)->failed};
+	std::scoped_lock lock{m_mutex};
+	if (Generation != m_prefetch_generation)
+		return;
+	if (yielded)
+		m_prefetch_again.push_back(Square);
+	else
+		(ok ? m_prefetch_cached : m_prefetch_failed).insert(Square);
+}
+
 void editor_nmt::work()
 {
-	while (true)
+	key square;
+	bool prefetching{false};
+	std::uint32_t generation{0};
+	while (next_square(square, prefetching, generation))
 	{
-		key square;
-		bool prefetching{false};
-		std::uint32_t generation{0};
-		{
-			std::unique_lock lock{m_mutex};
-			auto const prefetchable = [this]() { return false == m_prefetch_paused && (false == m_prefetch_again.empty() || m_prefetch_next < m_prefetch.size()); };
-			m_wake.wait(lock, [&]() { return m_stop || false == m_queue.empty() || prefetchable(); });
-			if (m_stop)
-				return;
-			if (false == m_queue.empty())
-			{
-				square = m_queue.front();
-				m_queue.pop_front();
-			}
-			else
-			{
-				// a square of the download area, while none is asked for; one broken off before first
-				if (false == m_prefetch_again.empty())
-				{
-					square = m_prefetch_again.front();
-					m_prefetch_again.pop_front();
-				}
-				else
-					square = m_prefetch[m_prefetch_next++];
-				prefetching = true;
-				generation = m_prefetch_generation;
-			}
-		}
 		if (prefetching)
 		{
-			// put into the disk cache only, the file there not read
-			std::error_code fault;
-			std::string error;
-			bool yielded{false};
-			auto const ok{fs::exists(file_of(square), fault) || false == fetch(square, error, &yielded)->failed};
-			std::scoped_lock lock{m_mutex};
-			if (generation != m_prefetch_generation)
-				continue;
-			if (yielded)
-				m_prefetch_again.push_back(square);
-			else
-				(ok ? m_prefetch_cached : m_prefetch_failed).insert(square);
+			prefetch_square(square, generation);
 			continue;
 		}
 		std::string error;
@@ -861,45 +958,98 @@ std::shared_ptr<editor_nmt::square const> editor_nmt::fetch(key const &Key, std:
 	{
 		// the edge of the sheets: the rest of the square from the service
 		auto const serviceResult{fetch_service(Key, Error, Yielded)};
-		if (false == serviceResult->failed && serviceResult->width == local->width && serviceResult->height == local->height && std::abs(serviceResult->east - local->east) < 0.01 && std::abs(serviceResult->north - local->north) < 0.01)
-			for (std::size_t i = 0; i < local->heights.size(); ++i)
-				if (local->heights[i] <= no_data)
-					local->heights[i] = serviceResult->heights[i];
+		auto const matching{false == serviceResult->failed && serviceResult->width == local->width && serviceResult->height == local->height && std::abs(serviceResult->east - local->east) < 0.01 && std::abs(serviceResult->north - local->north) < 0.01};
+		for (std::size_t i = 0; matching && i < local->heights.size(); ++i)
+			if (local->heights[i] <= no_data)
+				local->heights[i] = serviceResult->heights[i];
 		Error.clear();
 	}
 	return local;
 }
 
+namespace
+{
+
+// the square in the file, read; one damaged is deleted, to be fetched again
+template <typename Square> bool readCached(fs::path const &File, Square &Out)
+{
+	std::vector<std::uint8_t> data;
+	if (false == read_file(File, data))
+		return false;
+	if (editor_geotiff::read(data, Out, no_data - 1.f))
+		return true;
+	std::error_code fault;
+	fs::remove(File, fault);
+	return false;
+}
+
+// a square an older build kept in the game folder, moved to the cache as it's asked for
+template <typename Square> bool readOld(fs::path const &File, Square &Out)
+{
+	auto const old{fs::path{game_cache_folder} / File.filename()};
+	std::vector<std::uint8_t> data;
+	if (old == File || false == read_file(old, data))
+		return false;
+	std::error_code fault;
+	if (false == editor_geotiff::read(data, Out, no_data - 1.f))
+	{
+		// damaged
+		fs::remove(old, fault);
+		return false;
+	}
+	// moved as it is when the cache is on the same disk, written there and deleted otherwise; one that can't be
+	// written there stays where it is
+	fs::create_directories(File.parent_path(), fault);
+	fs::rename(old, File, fault);
+	if (fault && write_file(File, data))
+		fs::remove(old, fault);
+	return true;
+}
+
+// the name of the model from the capabilities of the service; nothing when it didn't give them
+std::optional<std::string> askCoverage(editor_http::client &Client, editor_http::stop_check const &Stop)
+{
+	std::vector<std::uint8_t> capabilities;
+	if (std::string unused; false == Client.get(std::string{service} + "?SERVICE=WCS&VERSION=1.0.0&REQUEST=GetCapabilities", capabilities, unused, Stop))
+		return std::nullopt;
+	return coverage_of(std::string(capabilities.begin(), capabilities.end()));
+}
+
+// a few tries at the square, put into the file as well; Error tells why there's none
+template <typename Square>
+bool download(editor_http::client &Client, std::string const &Url, fs::path const &File, Square &Out, std::string &Error, editor_http::stop_check const &Stop)
+{
+	std::vector<std::uint8_t> data;
+	for (int attempt = 0; attempt < 3; ++attempt)
+	{
+		if (Client.get(Url, data, Error, Stop) && editor_geotiff::read(data, Out, no_data - 1.f))
+		{
+			write_file(File, data);
+			Error.clear();
+			return true;
+		}
+		if (Stop())
+			return false;
+		if (std::string const text(data.begin(), data.end()); text.find("outside requested coverage") != std::string::npos)
+		{
+			Error = STRN("The place lies outside of the terrain model of Poland: check the location of the scenery");
+			Out.outside = true;
+			return false;
+		}
+		if (Error.empty())
+			Error = STRN("The service gave no terrain model");
+	}
+	return false;
+}
+
+} // namespace
+
 std::shared_ptr<editor_nmt::square const> editor_nmt::fetch_service(key const &Key, std::string &Error, bool *Yielded)
 {
 	auto result{std::make_shared<square>()};
-	std::error_code fault;
 	auto const file{file_of(Key)};
-	std::vector<std::uint8_t> data;
-	if (read_file(file, data))
-	{
-		if (editor_geotiff::read(data, *result, no_data - 1.f))
-			return result;
-		// damaged: fetched again
-		fs::remove(file, fault);
-	}
-	// a square an older build kept in the game folder is moved to the cache, as it's asked for
-	if (auto const old{fs::path{game_cache_folder} / file.filename()}; old != file && read_file(old, data))
-	{
-		auto const whole{editor_geotiff::read(data, *result, no_data - 1.f)};
-		if (whole)
-		{
-			// moved as it is when the cache is on the same disk, written there and deleted otherwise; one that can't be
-			// written there stays where it is
-			fs::create_directories(file.parent_path(), fault);
-			fs::rename(old, file, fault);
-			if (fault && write_file(file, data))
-				fs::remove(old, fault);
-			return result;
-		}
-		// damaged
-		fs::remove(old, fault);
-	}
+	if (readCached(file, *result) || readOld(file, *result))
+		return result;
 	if (false == can_download())
 	{
 		Error = STRN("This build can't fetch from the internet");
@@ -929,11 +1079,9 @@ std::shared_ptr<editor_nmt::square const> editor_nmt::fetch_service(key const &K
 	}
 	if (coverage.empty())
 	{
-		std::vector<std::uint8_t> capabilities;
-		std::string unused;
-		if (client.get(std::string{service} + "?SERVICE=WCS&VERSION=1.0.0&REQUEST=GetCapabilities", capabilities, unused, stop))
+		if (auto const asked{askCoverage(client, stop)})
 		{
-			coverage = coverage_of(std::string(capabilities.begin(), capabilities.end()));
+			coverage = *asked;
 			std::scoped_lock lock{m_mutex};
 			m_coverage = coverage;
 		}
@@ -948,27 +1096,9 @@ std::shared_ptr<editor_nmt::square const> editor_nmt::fetch_service(key const &K
 	auto const east{Key.first * square_size - border};
 	auto const north{Key.second * square_size - border};
 	auto const bbox{std::format("{:.0f},{:.0f},{:.0f},{:.0f}", east, north, east + pixels, north + pixels)};
-	auto const url{std::string{service} + "?SERVICE=WCS&VERSION=1.0.0&REQUEST=GetCoverage&COVERAGE=" + coverage + "&CRS=EPSG:2180&RESPONSE_CRS=EPSG:2180&BBOX=" + bbox +
-	               "&WIDTH=" + std::to_string(pixels) + "&HEIGHT=" + std::to_string(pixels) + "&FORMAT=GEOTIFF"};
-	for (int attempt = 0; attempt < 3; ++attempt)
-	{
-		if (client.get(url, data, Error, stop) && editor_geotiff::read(data, *result, no_data - 1.f))
-		{
-			write_file(file, data);
-			Error.clear();
-			return result;
-		}
-		if (stop())
-			break;
-		if (std::string const text(data.begin(), data.end()); text.find("outside requested coverage") != std::string::npos)
-		{
-			Error = STRN("The place lies outside of the terrain model of Poland: check the location of the scenery");
-			result->outside = true;
-			break;
-		}
-		if (Error.empty())
-			Error = STRN("The service gave no terrain model");
-	}
+	if (auto const url{std::format("{}?SERVICE=WCS&VERSION=1.0.0&REQUEST=GetCoverage&COVERAGE={}&CRS=EPSG:2180&RESPONSE_CRS=EPSG:2180&BBOX={}&WIDTH={}&HEIGHT={}&FORMAT=GEOTIFF", service, coverage, bbox, pixels, pixels)};
+	    download(client, url, file, *result, Error, stop))
+		return result;
 	if (Yielded != nullptr && yield())
 	{
 		// broken off, not failed: downloaded again later
@@ -976,7 +1106,7 @@ std::shared_ptr<editor_nmt::square const> editor_nmt::fetch_service(key const &K
 		result->failed = true;
 		return result;
 	}
-	WriteLog("Editor: NMT square " + std::to_string(Key.first) + "," + std::to_string(Key.second) + " not fetched: " + Error, logtype::generic);
+	WriteLog(std::format("Editor: NMT square {},{} not fetched: {}", Key.first, Key.second, Error), logtype::generic);
 	result->failed = true;
 	result->error = Error;
 	result->failed_at = seconds();

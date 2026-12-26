@@ -75,8 +75,9 @@ public:
     // ahead of it, the way the axle goes forwards; none without a path
     glm::dvec3 PathDirection( double const Reach = 1.0 ) const;
     bool Init(TTrack *pTrack, TDynamicObject *NewOwner, double fDir);
-    // takes the axle off the tracks for good: it's on no track and remembers none, its count stays in the sections of the track it
-    // was on. for a vehicle gone from the simulation whose tracks are let go of (world.regions); Init() puts it on a track again
+    // takes the axle off the tracks for good: it's on no track and remembers none. it doesn't count itself out of the sections of the
+    // track it was on, CountOut() has done it as the vehicle went. for a vehicle gone from the simulation whose tracks are let go of
+    // (world.regions); Init() puts it on a track again
     void Detach();
     // makes the follower a probe of the vehicle, which only goes along the tracks: it sets off no events, counts on no track,
     // throws no switch it trails and makes no track to derail on, where its tracks end it stops. with each move Passages, if
@@ -102,6 +103,8 @@ public:
         return m_paths; }
     void SetPaths( switch_fork::path_memory const &Paths ) {
         m_paths = Paths; }
+    // counts the axle out of the isolated sections of its track, once: its vehicle is taken off the tracks where it is
+    void CountOut();
 	void Reset();
     void Render(float fNr);
 // members
@@ -109,7 +112,25 @@ public:
 	glm::dvec3 pPosition; // współrzędne XYZ w układzie scenerii
 	glm::vec3 vAngles; // x:przechyłka, y:pochylenie, z:kierunek w planie (w radianach)
   private:
+// types
+    // how the axle got onto a switch
+    struct SwitchEntry {
+        bool facing { false }; // onto a switch from its points
+        int trailed { -1 }; // a probe onto a switch from its heel: the way it goes, which it doesn't throw
+    };
 // methods
+    // the steps of SetCurrentTrack(): onto a Switch or a crossroads (Cross) by the End of the current path, the way thrown for the
+    // axle where it needs it, and the way of the track it's on now
+    SwitchEntry EnterSwitch( TTrack &Switch, int const End );
+    void EnterCross( TTrack &Cross, int const End );
+    void KeepWay( SwitchEntry const &Entry );
+    // the steps of Move()
+    bool CarriesDriver() const;
+    int EventFilter( double const Distance, bool const Primary ) const;
+    void QueuePassingEvents( int const Kind );
+    void QueueTrackEvents( double const Distance, bool const Moving, bool const Primary );
+    bool StayOnTrack( double const Distance, bool const Primary );
+    bool ChangeTrack( double &Distance, int const End, bool const Primary );
     bool ComputatePosition(); // przeliczenie pozycji na torze
     // the code of the end of the next track joined to the End of the current one: on a switch thrown since the axle ran
     // onto it, of the end of the way the axle is on
@@ -117,12 +138,14 @@ public:
     // the way to leave the current switch by, -1 as it is set (switch_fork::leaving_path())
     int LeavingPath() const;
     int CrossEntry( TTrack const &Cross, int const Wish, int const End ) const;
+    int CrossingWay( TTrack const &Cross, glm::dvec3 const &Joint ) const;
 // members
     TTrack *pCurrentTrack = nullptr; // na którym torze siê znajduje
 	std::shared_ptr<TSegment> pCurrentSegment; // zwrotnice mog¹ mieæ dwa segmenty
 	double fCurrentDistance = 0.0; // przesuniêcie wzglêdem Point1 w stronê Point2
     double fDirection = 1.0; // ustawienie wzglêdem toru: -1.0 albo 1.0, mno¿one przez dystans // jest przodem do Point2
     TDynamicObject *Owner = nullptr; // pojazd posiadający
+    bool m_countedin = false; // whether the isolated sections of the current track count the axle, see CountOut()
     int iEventFlag = 0; // McZapkie-020602: informacja o tym czy wyzwalac zdarzenie: 0,1,2,3
     int iEventallFlag = 0;
     int iSegment = 0; // który segment toru jest używany (żeby nie przeskakiwało po przestawieniu zwrotnicy pod taborem)

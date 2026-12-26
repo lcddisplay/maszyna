@@ -167,7 +167,7 @@ std::string refusal_of_vehicles(object_sets const &Sets)
 	for (auto const *vehicle : Vehicles.sequence())
 	{
 		// one gone for good is let go of the tracks as the region goes (detach_gone()). a car of a road spawn point
-		// taken off the road isn't: it's put on the road again, and its axles count themselves out of the tracks they were on
+		// taken off the road isn't: it's put on the road again, and its axles still know the tracks they were on
 		if (vehicle == nullptr || left_for_good(*vehicle))
 			continue;
 		// either axle, and the track it's listed on, which may be another one than that of its leading axle
@@ -181,7 +181,7 @@ std::string refusal_of_vehicles(object_sets const &Sets)
 
 // the vehicles gone for good refusal_of_vehicles() lets be: kept on the list of the vehicles, their axles are on the tracks they were
 // last on and their drivers know the route they scanned last. they don't drive again, but one put on a track by hand (consistteleport)
-// has its axles count themselves out of the tracks they're on (TTrackFollower::SetCurrentTrack()), and the multiplayer list of the
+// has its axles look at the tracks they're on (TTrackFollower::Place()), and the multiplayer list of the
 // trains reads the section of the track of each driver (multiplayer::WyslijObsadzone()), so they're taken off the tracks which go,
 // both axles
 void detach_gone(object_sets const &Sets)
@@ -394,6 +394,14 @@ std::string refusal_of_models(region_objects const &Objects)
 	return {};
 }
 
+// an object the region made anew, shown or hidden as the one let go of was. one the scenery hides was shown by an event, which a
+// simulation snapshot has to know
+void restore_visibility(scene::basic_node &Node, bool const Visible)
+{
+	Node.m_shownbyevent = Visible && false == Node.visible();
+	Node.visible(Visible);
+}
+
 void keep_model(TAnimModel *Model, region_state::model &Kept)
 {
 	for (auto light{0}; light < iMaxNumLights; ++light)
@@ -429,7 +437,7 @@ void restore_model(region_state::model const &Kept, TAnimModel *Model)
 		if (Model->Material()->replacable_skins[skin + 1] != Kept.skins[skin])
 			Model->SkinSet(static_cast<int>(skin + 1), Kept.skins[skin]);
 	}
-	Model->visible(Kept.visible);
+	restore_visibility(*Model, Kept.visible);
 }
 
 } // namespace
@@ -561,10 +569,10 @@ bool restore(region_state const &savedState, region_objects const &Objects)
 			track->SwitchExtension->m_throwrefusaltold = kept.refusaltold;
 			track->SwitchExtension->m_splittold = kept.splittold;
 		}
-		track->visible(kept.visible);
+		restore_visibility(*track, kept.visible);
 	}
 	for (std::size_t index = 0; index < Objects.traction.size(); ++index)
-		Objects.traction[index]->visible(savedState.traction[index]);
+		restore_visibility(*Objects.traction[index], savedState.traction[index]);
 	for (std::size_t index = 0; index < Objects.cells.size(); ++index)
 	{
 		auto *cell{Objects.cells[index]};

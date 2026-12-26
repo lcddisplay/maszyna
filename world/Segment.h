@@ -21,6 +21,7 @@ http://mozilla.org/MPL/2.0/.
 #include <memory>
 #include <vector>
 #include "world/Knots.h"
+#include "world/TrackReading.h"
 
 struct map_colored_paths {
 	std::vector<gfx::geometrybank_handle> switches;
@@ -85,6 +86,8 @@ struct segment_data {
     segment_data() = default;
 // methods
     void deserialize( cParser &Input, glm::dvec3 const &Offset );
+    // the path read (track_reading::ReadPath()), its ends moved by Offset and put onto the body of world.planet
+    void place( track_reading::Path const &Path, glm::dvec3 const &Offset );
     void translate( glm::dvec3 const &Offset );
     // maps the ends of the path and of its pieces with Point and their control vectors with Vector
     template <typename Pointmap, typename Vectormap>
@@ -157,12 +160,12 @@ class TSegment
     // the unevenness of RaPositionGet() on a curved body: the field in the local axes of the body at the point, up along its vertical
     void uneven_on_body( double const Distance, double const Gauge, track_uneven::amounts const &Amount, glm::dvec3 &Position, glm::vec3 &Rotation ) const;
 
-public:
     bool bCurve = false;
 
+public:
     explicit TSegment(TTrack *owner);
     bool Init(glm::dvec3 NewPoint1, glm::dvec3 NewPoint2, double fNewStep, double fNewRoll1 = 0, double fNewRoll2 = 0);
-	bool Init(glm::dvec3 &NewPoint1, glm::dvec3 NewCPointOut, glm::dvec3 NewCPointIn, glm::dvec3 &NewPoint2, double fNewStep, double fNewRoll1 = 0, double fNewRoll2 = 0, bool bIsCurve = true);
+	bool Init(glm::dvec3 const &NewPoint1, glm::dvec3 NewCPointOut, glm::dvec3 NewCPointIn, glm::dvec3 const &NewPoint2, double fNewStep, double fNewRoll1 = 0, double fNewRoll2 = 0, bool bIsCurve = true);
     bool InitChain(std::vector<std::shared_ptr<TSegment>> Pieces);
     inline
     std::size_t

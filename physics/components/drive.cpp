@@ -334,7 +334,7 @@ public:
 	}
 	void CheckVoltageRelays(physics::Vehicle &vehicle) const override
 	{
-		// TODO: check if we can use instead the code for electricseriesmotor
+		// GE#667: check if we can use instead the code for electricseriesmotor
 		// nie wchodzić w funkcję bez potrzeby
 		// (a line breaker closed ahead of the pantographs holds without voltage)
 		// (the source by the traction selector of a dual-mode vehicle: the pantographs or the genset)
@@ -457,7 +457,7 @@ public:
 	void UpdateTractionForce(physics::Vehicle &vehicle, DriveStep const &step) const override
 	{
 		vehicle.DieselElectricTractionForce(step.revolutions, step.dt);
-		if (vehicle.DEDynamicBrake.level > 0.0)
+		if (vehicle.DEDynamicBrake.level > 0.0 && false == vehicle.DieselCircuitBrakes())
 		{
 			// braking: no power asked for, so the drive above gave no force
 			vehicle.apply_dieselelectric_dynamic_brake(step.dt);
@@ -509,7 +509,7 @@ public:
 		// NOTE: for this type RventRot is the speed of motor blowers; we also update radiator fans while at it
 		if (true == vehicle.lineBreaker.IsClosed())
 		{
-			// TBD, TODO: currently ignores RVentType, fix this?
+			// TBD, GE#633: currently ignores RVentType, fix this?
 			vehicle.RventRot += std::clamp(vehicle.enrot - vehicle.RventRot, -100.0, 50.0) * dt;
 		}
 		else
@@ -544,7 +544,7 @@ public:
 	}
 	void CheckVoltageRelays(physics::Vehicle &vehicle) const override
 	{
-		// TODO: move this to the auto relay check when the electric engine code paths are unified
+		// GE#667: move this to the auto relay check when the electric engine code paths are unified
 		// the overspeed relay holding its cut (OverspeedExcitationOff) keeps them open
 		// the position which closes them: the first one, or that the main circuit of the vehicle's own parts says
 		// (ExcitationSteps:). they close on it only, and stay closed over it

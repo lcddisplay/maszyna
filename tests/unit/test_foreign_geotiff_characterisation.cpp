@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "doctest.h"
+#include "scratch.h"
 #include "editor/editorForeign.hpp"
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION
@@ -10,6 +11,7 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -34,7 +36,7 @@ namespace fs = std::filesystem;
 struct scratch_folder
 {
 	fs::path before{fs::current_path()};
-	fs::path path{fs::path{EU07_UNIT_TESTS_SCRATCH} / "foreign_test"};
+	fs::path path{test::scratch_path("foreign")};
 	scratch_folder()
 	{
 		std::error_code error;
@@ -44,8 +46,8 @@ struct scratch_folder
 	}
 	~scratch_folder()
 	{
-		fs::current_path(before);
 		std::error_code error;
+		fs::current_path(before, error);
 		fs::remove_all(path, error);
 		editor_foreign::reload();
 	}
@@ -197,7 +199,7 @@ std::vector<std::uint8_t> deflated(tiff const &Tiff, std::vector<std::uint8_t> B
 	STBIW_FREE(packed);
 	if (Tiff.damage && result.size() > 6)
 		for (std::size_t i = 2; i < result.size() - 4; ++i)
-			result[i] ^= 0x5A;
+			result[i] = std::to_integer<std::uint8_t>(std::byte{result[i]} ^ std::byte{0x5A});
 	return result;
 }
 
@@ -304,18 +306,19 @@ void add_placement_entries(std::vector<entry> &Entries, tiff const &Tiff)
 	bool const little{Tiff.little};
 	switch (Tiff.placed)
 	{
-	case tiff::placement::tie_point:
+		using enum tiff::placement;
+	case tie_point:
 		add_reals(Entries, little, 33550, {Tiff.step, Tiff.step, 0.0});
 		if (false == Tiff.scale_only)
 			add_reals(Entries, little, 33922, {static_cast<double>(Tiff.tie_column), static_cast<double>(Tiff.tie_row), 0.0, Tiff.x, Tiff.y, 0.0});
 		break;
-	case tiff::placement::matrix:
+	case matrix:
 		if (Tiff.short_matrix)
 			add_reals(Entries, little, 34264, {Tiff.step, 0.0, 0.0, Tiff.x});
 		else
 			add_reals(Entries, little, 34264, {Tiff.step, 0.0, 0.0, Tiff.x, 0.0, Tiff.flipped ? Tiff.step : -Tiff.step, 0.0, Tiff.y, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0});
 		break;
-	case tiff::placement::none:
+	case none:
 		break;
 	}
 }

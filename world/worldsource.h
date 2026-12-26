@@ -12,6 +12,7 @@ http://mozilla.org/MPL/2.0/.
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <optional>
 #include <set>
@@ -22,6 +23,7 @@ http://mozilla.org/MPL/2.0/.
 
 #include "utilities/parser.h"
 #include "world/worldlogiccache.h"
+#include "world/worldsourcerecord.h"
 
 // the source of the world format on the plane body (docs/world-format-eu07.md, sections 7 and 13): the map of a scenario in packages,
 // split into files by the regions of its logic, in the syntax of .scn. the scenario file stays as it is: its trainsets, its events and
@@ -45,6 +47,9 @@ struct run {
 	// a template it includes) and for the rotation the map leaves after it. written after the number of the run on its mark line, so
 	// that the editor reads the files of the map from the package and "Export to .scn" writes them anew (world/worldsourceeditor.h)
 	std::string layer;
+	// what its text is made of, for whoever has it so (an editor of the records themselves): written as they are, the text being theirs
+	// (world_source_record::Text()). none: made of the text as it is written
+	std::vector<world_source_record::Piece> pieces{};
 
 	friend bool operator==(run const &, run const &) = default;
 };
@@ -86,6 +91,11 @@ struct package {
 	// the form of its files: binary (version 5, world/worldsourcebinary.h), as written with world.binary.standalone, or the text of
 	// versions 3 and 4. read_header() and ReadPackage() set it, and write() writes the package in it
 	bool binary{false};
+	// a package of the binary form written in the newest version of its files (world_source_binary::NewestVersion()) whatever it was
+	// before and whatever it holds: each run as its pieces, its statements of the types of records as records and what is left of it as
+	// pieces of text. the files of the regions which aren't there in that version are written too, whichever regions are asked for, so
+	// that no mixture of versions stays behind. a save of an editor asks for it; a compile writes what its settings say
+	bool newest{false};
 };
 
 // gives the bytes of the file of the name (as the tape names it); false if it can't be read
@@ -169,7 +179,7 @@ std::vector<std::string> PackageFolders(std::string const &sceneryFolder, std::s
 // logic/ of the sceneries rather than in the package: the key depends on the scenario and the build which made the package, the
 // package's bytes don't. WriteKey() writes it with the source hash of the package, which it holds for that package only
 std::string KeyFile(std::string const &sceneryFolder, std::string const &packageFolder);
-bool WriteKey(std::string const &File, package const &Package);
+bool WriteKey(std::filesystem::path const &File, package const &Package);
 // the headers of the packages written before of the maps whose first include opens the file, each in the folder of its name
 // (PackageFolder()), which split() can take over (earlier_package()), with their keys kept (KeyFile())
 std::vector<package> EarlierPackages(std::string const &sceneryFolder, std::string const &file, world_logic_cache::load_settings const &settings);
@@ -203,6 +213,8 @@ std::optional<package> earlier_package(std::string const &Folder, world_logic_ca
 // the text of the map the package holds: the runs of all its regions in their order. returns the empty string on success, the reason
 // why it can't be read otherwise
 std::string read(std::string const &Folder, std::string &Text);
+// the same, and where its runs come from in it (include_substitute::places)
+std::string read(std::string const &Folder, std::string &Text, std::vector<include_substitute::run_place> &Places);
 // the whole package in the folder: its header (read_header()) and its runs, each of its region or its tile of the surroundings, as
 // write() takes them. returns the empty string on success, the reason why it can't be read otherwise
 std::string ReadPackage(std::string const &folder, package &result);
@@ -222,20 +234,37 @@ std::optional<include_substitute> substitute(std::string const &Sceneryfolder, s
 // StoredFileName: the stored file of the file, as the tape names it: in the folder source/files/ of the folder of the sceneries, the
 // file relative to that folder with .eu07 after it; empty for a file outside the folder of the sceneries
 std::string StoredFileName(std::string const &sceneryFolder, std::string const &file);
+// whether a stored file holds the statements of the types of records as records: none, its bytes as they are (version 5); made, as
+// records where it holds any (version 7); or newest, as made but in version 7 whatever it holds (a file with no statement of the types
+// of records as one text, its bytes as they are): a save of the scenery editor, which leaves no file of an older version behind
+enum class StoredRecords { none, made, newest };
 // writes the bytes of the file (Name: relative to the folder of the sceneries) into its stored file (Path), unless that holds them
-// already; counted into Counts. returns the empty string on success, the reason of the failure otherwise
-std::string StoreFile(std::string const &path, std::string_view name, std::string_view bytes, write_counts &counts);
+// already; counted into Counts. with Records made (the caller's choice: the files of the catenary and the terrain files, where the
+// writes make records; a save of a file that holds records) the statements of the types of records go in as records
+// (world_source_record::RecordPieces()) with the line ends inside them, the rest as text, its line ends "\n", in a stored file of
+// version 7, where it holds any. returns the empty string on success, the reason of the failure otherwise
+std::string StoreFile(std::string const &path, std::string_view name, std::string_view bytes, write_counts &counts, StoredRecords records = StoredRecords::none);
 // the bytes of the file its stored file (Path) holds; false if there's none, or it can't be read. of a stored scenario
 // (StoreScenario()), its text with the runs put back from the packages, their line ends "\n"
 bool ReadStoredFile(std::string const &path, std::string &bytes);
-// the name and the bytes of the file a stored file holds, from the bytes of the stored file. returns the empty string on success, the
-// reason why it can't be read otherwise
-std::string UnpackStoredFile(std::string_view packed, std::string &name, std::string &bytes);
+// the name and the bytes of the file a stored file holds, from the bytes of the stored file; of one of version 7 its records as their
+// statements; Records (given): made for one of version 7, which a save keeps. returns the empty string on success, the reason why it
+// can't be read otherwise
+std::string UnpackStoredFile(std::string_view packed, std::string &name, std::string &bytes, StoredRecords *records = nullptr);
 // writes the bytes of a file of the binary form (packed already) into the file of the path, unless it holds them already; counted into
 // Counts. returns the empty string on success, the reason of the failure otherwise
 std::string StorePacked(std::string const &path, std::string_view packed, write_counts &counts);
 // the bytes of the file; false if it can't be read
 bool ReadBytes(std::string const &path, std::string &bytes);
+// the texts a file of the binary form holds as text rather than as records, for the check that none holds a statement as text
+// (eu07-package scan): the pieces of text of the runs of a region file and of a stored file (their whole texts before the records), the
+// text parts of a stored scenario. a file of another type (a package file, a definition of a prefab, an index) holds none here.
+// returns the empty string on success, the reason why the file can't be read otherwise
+std::string HeldTexts(std::string_view packed, std::vector<std::string> &texts);
+// after a save of an editor, which writes the newest version (package::newest, StoredRecords::newest): the line of the log where the
+// file (What: the package, the stored scenario, ...; Name: its name) was of an older version before (Was: 3 and 4 the text form of a
+// package), none where it was of the newest one or wasn't there
+void LogNewerVersion(std::string_view what, std::string_view name, std::optional<std::uint32_t> was, std::uint32_t type);
 // a package of the scenario for its stored scenario: its folder relative to the folder of the sceneries, and the text it stands for
 struct stored_run {
 	std::string folder;
@@ -244,8 +273,12 @@ struct stored_run {
 // the stored scenario (docs/world-format-eu07.md, section 13, "The stored scenario"): the scenario file (Name: relative to the folder
 // of the sceneries) into its stored file (Path), so that the scenario loads with its file gone too, unless that holds the same already.
 // what isn't of a run of the packages (Runs) is held as text, its line ends "\n"; each place the scenario has the text a package
-// stands for, by the name of the package. counted into Counts; returns the empty string on success, the reason of the failure otherwise
-std::string StoreScenario(std::string const &path, std::string_view name, std::string_view bytes, std::vector<stored_run> const &runs, write_counts &counts);
+// stands for, by the name of the package. the statements of the types of records go in as records (version 7) as Records says, the
+// caller's choice: made where the writes make them (world_source_record::Making()) or for a save which keeps them, newest for a save
+// of the scenery editor, which writes version 7 whatever the scenario holds. counted into Counts; returns the empty string on success,
+// the reason of the failure otherwise
+std::string StoreScenario(std::string const &path, std::string_view name, std::string_view bytes, std::vector<stored_run> const &runs, write_counts &counts,
+                          StoredRecords records = StoredRecords::none);
 // the packages of the stored scenario of the file (Path), each with the text it stands for now, in the order the scenario has them and
 // each once: what StoreScenario() takes to store the scenario anew, as the editor saved it. returns the empty string on success, the
 // reason of the failure otherwise
@@ -313,6 +346,28 @@ struct RegionFile {
 };
 // the runs of the bytes of a region file of either form. returns the empty string on success, the reason why it can't be read otherwise
 std::string ReadRegionFile(std::string bytes, RegionFile &result);
+// a piece of a run as a region file of version 7 holds it: a text, an instance record or a record, and its bytes among the fields of
+// the file, from the kind of the piece on
+struct StoredPiece {
+	world_source_record::Piece piece;
+	std::size_t begin{0};
+	std::size_t end{0};
+};
+struct StoredRunPieces {
+	std::size_t index{0};
+	std::string layer;
+	std::vector<StoredPiece> pieces;
+};
+// what a region file of the binary form holds, for the tool which shows it as it is: its version, its size on the disk, its fields
+// unpacked and the pieces of its runs, one of text each before version 6
+struct StoredRegion {
+	int version{0};
+	std::size_t packedSize{0};
+	std::string fields;
+	std::vector<StoredRunPieces> runs;
+};
+// returns the empty string on success, the reason why the bytes can't be read otherwise
+std::string ReadStoredRegion(std::string_view bytes, StoredRegion &result);
 // the runs as the region file of the text form holds them, each after its mark line
 std::string RegionFileText(std::vector<RegionRun> const &runs);
 

@@ -18,6 +18,7 @@ http://mozilla.org/MPL/2.0/.
 #include <mutex>
 #include <set>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -77,7 +78,7 @@ class editor_nmt
 	// PUWG 2000: where they lie they're taken instead of the service, the rest of the squares come from it. Correction, m:
 	// added to their heights, as between Kronsztadt 86 and EVRF2007. an empty folder: the service only. the squares in the
 	// memory are dropped when it changes, so they're read anew
-	void local(std::string const &Folder, double const Correction);
+	void local(std::string_view Folder, double const Correction);
 	// what was found in the folder, for the window
 	std::string local_status() const;
 
@@ -121,12 +122,15 @@ class editor_nmt
 
 	key key_of(double const East, double const North) const;
 	void work();
+	bool next_square(key &Square, bool &Prefetching, std::uint32_t &Generation);
+	void prefetch_square(key const &Square, std::uint32_t const Generation);
 	// Yielded given: a square of the download area, its download broken off as soon as a square is asked for (the terrain under the
 	// track laid), and true then
 	std::shared_ptr<square const> fetch(key const &Key, std::string &Error, bool *Yielded = nullptr);
 	std::shared_ptr<square const> fetch_service(key const &Key, std::string &Error, bool *Yielded = nullptr);
 	// the square from the sheets of the folder; null where none of them reaches it. Missing: pixels they don't cover
 	std::shared_ptr<square> fetch_local(key const &Key, bool &Missing);
+	bool place_sheet(std::string const &File, sheet &Item) const;
 	// the heights of a sheet, rows from the north; read once and kept while a few others are
 	std::shared_ptr<std::vector<float> const> sheet_heights(sheet const &Sheet);
 	void index_sheets();

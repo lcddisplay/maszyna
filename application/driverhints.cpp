@@ -20,7 +20,7 @@ http://mozilla.org/MPL/2.0/.
 #include <span>
 
 void
-TController::hint( driver_hint const Value, hintpredicate const Predicate, float const Predicateparameter ) {
+TController::hint( driver_hint const Value, hintpredicate const &Predicate, float const Predicateparameter ) {
 
     if( Predicate( Predicateparameter ) ) { return; }
     // check already recorded hints, if there's a match update it instead of adding a new one
@@ -109,6 +109,7 @@ struct ConsistState {
     bool isBraked;
     bool isCharged;
     bool isAnyLineBreakerOpen;
+    bool isAnyLineBreakerClosed;
     bool isAnyConverterEnabled;
     bool isAnyConverterExplicitlyEnabled;
     bool isHeatingTemperatureTooLow;
@@ -160,7 +161,7 @@ enum class HintGroup {
 
 // the hints a cue takes back, a few at most
 struct HintList {
-    std::array<driver_hint, 4> hints{};
+    std::array<driver_hint, 5> hints{};
     std::size_t count{ 0 };
 
     constexpr std::span<driver_hint const> get() const { return std::span{ hints }.first( count ); }
@@ -306,10 +307,11 @@ unlockReverser( CueContext const &cue, float ) {
 float
 decreasedTractiveForce( CueContext const &cue, float ) {
 
+    // the counterpart of increasedBrakingForce(): lower by 5%, and by 5 N at least
     auto const force { std::abs( cue.controlling->Ft() ) };
-    return static_cast<float>(std::min(
+    return static_cast<float>(std::max(
         0.0,
-        std::max(
+        std::min(
             force * 0.95,
             force - 5.0 ) ));
 }
@@ -404,7 +406,7 @@ releaseBrakes( CueContext const &cue, float ) {
 float
 decreasedBrakingForce( CueContext const &cue, float ) {
 
-    return static_cast<float>(std::min( 0.0, 0.95 * std::abs( cue.controlling->Fb() ) )); // keep hint until 5% decrease
+    return static_cast<float>( 0.95 * std::abs( cue.controlling->Fb() ) ); // keep hint until 5% decrease
 }
 
 float
@@ -433,7 +435,7 @@ applyIndependentBrake( CueContext const &cue, float ) {
 float
 appliedIndependentBrakePosition( CueContext const &cue, float ) {
 
-    return static_cast<float>( ( LocalBrakePosNo - ( cue.occupied->EIMCtrlEmergency() ? 1 : 0 ) ) / LocalBrakePosNo );
+    return static_cast<float>( LocalBrakePosNo - ( cue.occupied->EIMCtrlEmergency() ? 1 : 0 ) ) / LocalBrakePosNo;
 }
 
 // doors
@@ -605,7 +607,7 @@ constexpr auto cues { std::to_array<HintCue>( {
       .isMet = []( CueContext const &cue, float ) { return cue.pantographUnit->pantographAir.IsConnectedToMainReservoir() == true; } },
     { .hint = pantographairsourcesetauxiliary,
       .act = []( CueContext const &cue, float ) { cue.pantographUnit->pantographAir.ConnectToMainReservoir(false); },
-      .takesBack = listOf( pantographcompressoron ),
+      .takesBack = listOf( pantographairsourcesetmain ),
       .isMet = []( CueContext const &cue, float ) { return cue.pantographUnit->pantographAir.IsConnectedToMainReservoir() == false; } },
     { .hint = pantographcompressoron,
       .act = []( CueContext const &cue, float ) { cue.pantographUnit->pantographAir.SwitchCompressor(true); },
@@ -664,8 +666,7 @@ constexpr auto cues { std::to_array<HintCue>( {
     { .hint = linebreakeropen,
       .act = []( CueContext const &cue, float ) { cue.occupied->MainSwitch( false ); },
       .takesBack = listOf( linebreakerclose ),
-      // TBD, TODO: replace with consist-wide flag set true if any line breaker is closed?
-      .isMet = []( CueContext const &cue, float ) { return cue.controlling->lineBreaker.IsClosed() == false; } },
+      .isMet = []( CueContext const &cue, float ) { return cue.consist.isAnyLineBreakerClosed == false; } },
     // compressor
     { .hint = compressoron,
       .act = []( CueContext const &cue, float ) { cue.occupied->CompressorSwitch( true ); },
@@ -729,8 +730,7 @@ constexpr auto cues { std::to_array<HintCue>( {
       .act = []( CueContext const &cue, float ) { cue.incSpeed(); },
       .takesBackGroup = HintGroup::masterController,
       // clear potentially remaining braking hints
-      // TODO: add other brake application hints, refactor into a method
-      .takesBack = listOf( brakingforceincrease, independentbrakeapply ),
+      .takesBack = listOf( brakingforceincrease, trainbrakeapply, independentbrakeapply, manualbrakon, springbrakeon ),
       .isMet = isTractiveForceSufficient },
     { .hint = bufferscompress,
       .act = []( CueContext const &cue, float ) {
@@ -886,7 +886,6 @@ constexpr auto cues { std::to_array<HintCue>( {
     { .hint = hornoff,
       .act = []( CueContext const &cue, float ) { cue.occupied->SetWarningSignal(0); } },
     // door locks
-    // TODO: remove other door lock hints
     { .hint = consistdoorlockson,
       .act = []( CueContext const &cue, float ) { cue.occupied->LockDoors( true ); },
       .isMet = []( CueContext const &cue, float ) { return cue.occupied->Doors.has_lock == false || cue.occupied->Doors.lock_enabled == true; } },
@@ -980,11 +979,13 @@ constexpr auto cues { std::to_array<HintCue>( {
     // TODO: run also for potential settings-based virtual assistant
     { .hint = couplingadapterattach,
       .act = []( CueContext const &cue, float const end ) { cue.driver.Vehicle( VehicleEnd::front )->attach_coupler_adapter( EndOf( static_cast<int>( end ) ) ); },
-      .isMet = []( CueContext const &cue, float const end ) { return frontVehicleCoupler( cue, end ).type() == TCouplerType::Automatic; } },
+      .isMet = []( CueContext const &cue, float const end ) { return frontVehicleCoupler( cue, end ).type() == TCouplerType::Automatic; },
+      .parameter = sameParameter },
     { .hint = couplingadapterremove,
       .act = []( CueContext const &cue, float const end ) { cue.driver.Vehicle( VehicleEnd::front )->remove_coupler_adapter( EndOf( static_cast<int>( end ) ) ); },
       .isTakenOverFromHuman = []( CueContext const & ) { return Global.AITrainman; },
-      .isMet = []( CueContext const &cue, float const end ) { return false == frontVehicleCoupler( cue, end ).has_adapter(); } },
+      .isMet = []( CueContext const &cue, float const end ) { return false == frontVehicleCoupler( cue, end ).has_adapter(); },
+      .parameter = sameParameter },
     // lights
     { .hint = headcodepc1,
       .act = []( CueContext const &cue, float ) {
@@ -1018,7 +1019,9 @@ constexpr auto cues { std::to_array<HintCue>( {
     { .hint = releaseroff,
       .act = []( CueContext const &cue, float ) { cue.occupied->BrakeReleaser( 0 ); },
       .takesBack = listOf( releaseron ),
-      .isMet = []( CueContext const &cue, float ) { return false == cue.occupied->brakes.distributor->Releaser(); } }
+      .isMet = []( CueContext const &cue, float ) { return false == cue.occupied->brakes.distributor->Releaser(); } },
+    { .hint = pushedconsistrelease, // the ai releases them itself in UpdateLooseShunt()
+      .isMet = []( CueContext const &cue, float ) { return false == cue.driver.IsHeldByPushedConsist(); } }
 } ) };
 
 } // namespace
@@ -1037,7 +1040,7 @@ TController::cue_action( driver_hint const Action, float const Actionparameter )
         return CueContext {
             *this, operations, pVehicle, occupied, mvControlling, pantographUnit,
             BrakeCtrlPosition, fBrakeTime, BrakeSystem, ForcePNBrake,
-            Ready, { IsConsistBraked, IsConsistCharged, IsAnyLineBreakerOpen, IsAnyConverterEnabled, IsAnyConverterExplicitlyEnabled, IsHeatingTemperatureTooLow, ConsistShade },
+            Ready, { IsConsistBraked, IsConsistCharged, IsAnyLineBreakerOpen, IsAnyLineBreakerClosed, IsAnyConverterEnabled, IsAnyConverterExplicitlyEnabled, IsHeatingTemperatureTooLow, ConsistShade },
             iDirectionOrder, ExchangeTime, AccDesired, AbsAccS, fWarningDuration }; } };
 
     if( cue->act != nullptr

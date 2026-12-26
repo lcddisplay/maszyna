@@ -16,15 +16,17 @@ http://mozilla.org/MPL/2.0/.
 #include <span>
 #include <utility>
 
+#include "rendering/common/loadingcanvas.h"
 #include "rendering/common/stringmap.h"
 #include "rendering/geometrybank.h"
 #include "simulation/memoryreport.h"
 #include "interfaces/IMaterial.h"
 #include "interfaces/ITexture.h"
-#include "utilities/Globals.h"
 #include "rendering/grasskind.h"
+#include "utilities/Classes.h"
 
 struct lighting_data;
+struct extraviewport_config;
 
 namespace skinning
 {
@@ -83,10 +85,10 @@ public:
 // types
 // constructors
 // destructor
-    virtual ~gfx_renderer() {}
+    virtual ~gfx_renderer() = default;
 // methods
     virtual auto Init( GLFWwindow *Window ) -> bool = 0;
-    virtual bool AddViewport(const global_settings::extraviewport_config &conf) = 0;
+    virtual bool AddViewport(const extraviewport_config &conf) = 0;
     // a window of python.displaywindows, made without an opengl context, which the renderer shows the texture in with each frame:
     // at the texture coordinates (uv + Offset) / Scale, uv from the bottom left corner of the window. false: the renderer doesn't
     // draw such windows (the opengl one: the window draws it with its own context)
@@ -104,6 +106,11 @@ public:
     // what the renderer keeps in memory, for the memory report (simulation/memoryreport.h): nothing where it doesn't count it
     virtual memory_report Memory_Report() const { return {}; }
     virtual void SwapBuffers() = 0;
+    // the main window lent to a thread which draws the loading screen in it (gfx::loading_canvas), until the canvas goes: the
+    // frames of the renderer aren't shown meanwhile. main thread, between two frames. returns: nothing where it can't be
+    virtual auto Lend_Window() -> std::unique_ptr<gfx::loading_canvas> { return nullptr; }
+    // glfwMakeContextCurrent(), for a window of the renderer which may be lent
+    virtual void Make_Current( GLFWwindow * /*Window*/ ) { /* no contexts by default */ }
     virtual auto Framerate() -> float = 0;
     // geometry methods
     // NOTE: hands-on geometry management is exposed as a temporary measure; ultimately all visualization data should be generated/handled automatically by the renderer itself
@@ -329,10 +336,6 @@ struct gfx_backend_desc
 class gfx_renderer_factory
 {
 public:
-    using create_method = gfx_backend_desc::create_method;
-
-    // a backend with no window of its own to care about (e.g. "null")
-    bool register_backend(const std::string &backend, create_method func);
     bool register_backend(const std::string &backend, gfx_backend_desc const &desc);
     // the description of the backend registered by the name, null if there's none (e.g. not built in)
     gfx_backend_desc const *backend(const std::string &name) const;
@@ -342,7 +345,6 @@ public:
 
 private:
     gfx::string_map<gfx_backend_desc> backends;
-    static gfx_renderer_factory *instance;
 };
 
 class imgui_renderer

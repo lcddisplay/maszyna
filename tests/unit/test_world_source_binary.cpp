@@ -15,8 +15,11 @@ namespace {
 // text of many lines, of the size given, which packs as the text of a scenery does: neither all the same nor random
 std::string sceneryText(std::size_t const size) {
 	std::string text;
-	for (std::size_t line = 0; text.size() < size; ++line)
+	std::size_t line{0};
+	while (text.size() < size) {
 		text += std::format("node 900 0 Wire_{} model {} {} {} none 3 endmodel // {}\n", line, line % 997, (line * 7) % 13, line * 3, line % 5 == 0 ? "a comment" : "");
+		++line;
+	}
 	text.resize(size);
 	return text;
 }
@@ -103,8 +106,8 @@ TEST_CASE("a file of the binary form of another kind, of a newer version or brok
 	CHECK(world_source_binary::Unpack(bytes, world_source_binary::package_type, fields) == "a file of another kind");
 
 	auto newer{bytes};
-	newer[8] = '\x07';
-	CHECK(world_source_binary::Unpack(newer, world_source_binary::region_type, fields).find("newer than this build reads (6)") != std::string::npos);
+	newer[8] = static_cast<char>(world_source_binary::version + 1);
+	CHECK(world_source_binary::Unpack(newer, world_source_binary::region_type, fields).find(std::format("newer than this build reads ({})", world_source_binary::version)) != std::string::npos);
 
 	CHECK_FALSE(world_source_binary::Unpack(bytes.substr(0, bytes.size() - 3), world_source_binary::region_type, fields).empty());
 	CHECK_FALSE(world_source_binary::Unpack(bytes.substr(0, 10), world_source_binary::region_type, fields).empty());

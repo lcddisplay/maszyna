@@ -30,14 +30,12 @@ http://mozilla.org/MPL/2.0/.
 #include "widgets/map_objects.h"
 #include "world/MemCell.h"
 #include "world/Track.h"
-#include "world/catenary_scene.h"
 #include "world/mtable.h"
 
 // NOSONAR on the globals: the engine's extern globals, of the headers they are declared in
 namespace simulation {
 event_manager Events;                // NOSONAR simulation/simulation.h
 memory_table Memory;                 // NOSONAR simulation/simulation.h
-instance_table Instances;            // NOSONAR simulation/simulation.h
 sound_table Sounds;                  // NOSONAR simulation/simulation.h
 #ifdef WITH_LUA
 lua Lua; // NOSONAR simulation/simulation.h
@@ -52,12 +50,8 @@ namespace map {
 objects Objects; // NOSONAR widgets/map_objects.h
 } // namespace map
 
-bool catenary_disconnector_switch(std::string const &, int) {
-	return false;
-}
-
 namespace multiplayer {
-void WyslijEvent(const std::string &, const std::string &) {
+void WyslijEvent(std::string_view, std::string_view) {
 	// no network without the simulation
 }
 } // namespace multiplayer

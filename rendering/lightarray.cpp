@@ -40,12 +40,12 @@ void place_light( light_array::light_record &Light ) {
     if( EndOf( Light.index ) == VehicleEnd::front ) {
         // front light set
         Light.position = Light.owner->GetPosition() + ( Light.owner->VectorFront() * ( std::max( 0.0, Light.owner->GetLength() * 0.5 - 2.0 ) ) );
-        Light.direction = glm::make_vec3( glm::value_ptr(Light.owner->VectorFront()) ); // TODO: It is needed to get value_ptr and then make_vec3?
+        Light.direction = glm::vec3( Light.owner->VectorFront() );
     }
     else {
         // rear light set
         Light.position = Light.owner->GetPosition() - ( Light.owner->VectorFront() * ( std::max( 0.0, Light.owner->GetLength() * 0.5 - 2.0 ) ) );
-        Light.direction = glm::make_vec3( glm::value_ptr(Light.owner->VectorFront()) ); // TODO: It is needed to get value_ptr and then make_vec3?
+        Light.direction = glm::vec3( Light.owner->VectorFront() );
         Light.direction.x = -Light.direction.x;
         Light.direction.z = -Light.direction.z;
     }
@@ -58,12 +58,7 @@ void lightPowered( light_array::light_record &light ) {
     // first we cross-check the list of enabled lights with the lights installed in the vehicle...
     auto const lights { light.owner->LightsSwitchedOn( static_cast<VehicleEnd>( light.index ) ) & light.owner->LightList( static_cast<VehicleEnd>( light.index ) ) };
     // ...then check their individual state
-    light.count = 0
-        + ( ( lights & light::headlight_left  ) ? 1 : 0 )
-        + ( ( lights & light::headlight_right ) ? 1 : 0 )
-        + ( ( lights & light::headlight_upper ) ? 1 : 0 )
-        + ( ( lights & light::highbeamlight_left ) ? 1: 0)
-        + ( ( lights & light::highbeamlight_right ) ? 1 : 0);
+    light.count = light_array::LampCount( lights );
 
     // set intensity
     if( light.count > 0 ) {

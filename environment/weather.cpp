@@ -34,7 +34,7 @@ namespace
 // name, abbreviation, base, thickness, extinction, cell, spread, bottom, top, top variation, anvil, erosion, stretch, opacity, flat.
 // the extinction of the volumetric genera is about what makes the visibility inside a cloud a few tens of metres (cumulus) to
 // a few hundred (altostratus); of the flat ones it is the optical depth of the sheet
-cloud_genus const GENERA[static_cast<int>(cloud_type::count)]{
+std::array<cloud_genus, static_cast<std::size_t>(cloud_type::count)> const GENERA{{
     {"cumulus", "Cu", 1100.f, 1200.f, 0.040f, 1400.f, 5000.f, 0.06f, 0.45f, 0.65f, 0.0f, 0.35f, 1.0f, 0.80f, false},
     {"towering_cumulus", "TCu", 900.f, 4000.f, 0.050f, 2500.f, 9000.f, 0.05f, 0.35f, 0.60f, 0.0f, 0.30f, 1.0f, 0.90f, false},
     {"cumulonimbus", "Cb", 800.f, 9000.f, 0.060f, 6000.f, 25000.f, 0.04f, 0.15f, 0.30f, 1.0f, 0.20f, 1.0f, 1.00f, false},
@@ -46,7 +46,7 @@ cloud_genus const GENERA[static_cast<int>(cloud_type::count)]{
     {"cirrus", "Ci", 8000.f, 800.f, 0.50f, 3000.f, 12000.f, 0.0f, 0.0f, 0.0f, 0.0f, 0.50f, 5.0f, 0.15f, true},
     {"cirrostratus", "Cs", 8500.f, 700.f, 0.30f, 8000.f, 20000.f, 0.0f, 0.0f, 0.0f, 0.0f, 0.20f, 2.0f, 0.25f, true},
     {"cirrocumulus", "Cc", 7500.f, 300.f, 0.25f, 300.f, 3000.f, 0.0f, 0.0f, 0.0f, 0.0f, 0.60f, 1.0f, 0.20f, true},
-};
+}};
 
 // the old fog (exp2 of the squared distance over the fog range) thinned out a dark object to 5% at 1.7 ranges and to a half at
 // 0.83. the visibility is put where an exponential fog crosses the old one around a third
@@ -265,6 +265,7 @@ class section_reader
 	void read_elevation();
 	void read_seed();
 	void read_snowcover();
+	void read_ice();
 	void read_transition();
 
 	std::vector<std::string> const &m_tokens;
@@ -434,6 +435,19 @@ void section_reader::read_snowcover()
 	}
 }
 
+void section_reader::read_ice()
+{
+	// ice thickness [snow]: the ice on still water, m, and the snow lying on it, m
+	float thickness{0.f};
+	if (next_number(thickness))
+	{
+		m_conditions.ice_thickness = std::max(thickness, 0.f);
+		// none unless given: not the snow of an entry before this one
+		m_conditions.ice_snow = 0.f;
+		next_number(m_conditions.ice_snow);
+	}
+}
+
 void section_reader::read_transition()
 {
 	float transition{0.f};
@@ -500,6 +514,8 @@ bool section_reader::read_description(std::string_view const Keyword)
 		read_seed();
 	else if (Keyword == "snowcover")
 		read_snowcover();
+	else if (Keyword == "ice")
+		read_ice();
 	else if (Keyword == "transition")
 		read_transition();
 	else
@@ -526,8 +542,9 @@ void parse_section(std::vector<std::string> const &Tokens, weather_conditions &C
 
 bool is_section_keyword(std::string const &Token)
 {
-	static std::array<char const *, 21> const keywords{"metar",     "visibility", "haze", "groundfog",  "fognoise",  "noclouds", "clear",            "clouds",   "precipitation", "cloudwind", "temperature",
-	                                                   "elevation", "seed",       "transition", "snowcover", "wind",     "temperaturerange", "dewpoint", "humidity",      "location",  "climate"};
+	static std::array<char const *, 22> const keywords{"metar",     "visibility", "haze", "groundfog",  "fognoise",  "noclouds", "clear",            "clouds",   "precipitation", "cloudwind", "temperature",
+	                                                   "elevation", "seed",       "transition", "snowcover", "wind",     "temperaturerange", "dewpoint", "humidity",      "location",  "climate",
+	                                                   "ice"};
 	auto const token{lower(Token)};
 	return std::ranges::any_of(keywords, [&](char const *Keyword) { return token == Keyword; });
 }
@@ -734,10 +751,8 @@ void read_statute_miles(std::vector<std::string> const &Tokens, std::size_t cons
 		body.erase(0, 1);
 	if (auto const slash = body.find('/'); slash != std::string::npos)
 	{
-		auto const numerator{body.substr(0, slash)};
-		auto const denominator{body.substr(slash + 1)};
-		if (all_digits(numerator) && all_digits(denominator) && std::stoi(denominator) > 0)
-			miles = static_cast<float>(std::stoi(numerator)) / static_cast<float>(std::stoi(denominator));
+		if (std::array const parts{body.substr(0, slash), body.substr(slash + 1)}; all_digits(parts[0]) && all_digits(parts[1]) && std::stoi(parts[1]) > 0)
+			miles = static_cast<float>(std::stoi(parts[0])) / static_cast<float>(std::stoi(parts[1]));
 		// a whole number before the fraction
 		if (Index > 0 && all_digits(Tokens[Index - 1]) && Tokens[Index - 1].size() <= 2 && Reading.visibility.has_value())
 			miles += *Reading.visibility / 1609.34f;
@@ -770,7 +785,7 @@ bool read_visibility_group(std::vector<std::string> const &Tokens, std::size_t c
 		Reading.understood = true;
 		return true;
 	}
-	if (token.size() > 4 && all_digits(token.substr(0, 4)) && !all_digits(token.substr(4)) && token.substr(4).find_first_not_of("NESW") == std::string::npos)
+	if (token.size() > 4 && all_digits(std::string_view{token}.substr(0, 4)) && !all_digits(std::string_view{token}.substr(4)) && std::string_view{token}.substr(4).find_first_not_of("NESW") == std::string::npos)
 		return true; // lowest visibility in a direction
 	if (token.ends_with("SM"))
 	{
@@ -816,12 +831,12 @@ bool read_cloud_group(std::string const &Token, metar_reading &Reading)
 }
 
 // temperature and dew point. returns: true if the group was one
-bool read_temperature_group(std::string const &Token, weather_conditions &Conditions, metar_reading &Reading)
+bool read_temperature_group(std::string_view const Token, weather_conditions &Conditions, metar_reading &Reading)
 {
 	auto const slash = Token.find('/');
-	if (slash == std::string::npos || slash == 0)
+	if (slash == std::string_view::npos || slash == 0)
 		return false;
-	auto temperature{Token.substr(0, slash)};
+	std::string temperature{Token.substr(0, slash)};
 	auto const negative{temperature[0] == 'M'};
 	if (negative)
 		temperature.erase(0, 1);
@@ -830,7 +845,7 @@ bool read_temperature_group(std::string const &Token, weather_conditions &Condit
 	Conditions.temperature = static_cast<float>(std::stoi(temperature)) * (negative ? -1.f : 1.f);
 	Conditions.temperature_min.reset();
 	Conditions.temperature_max.reset();
-	auto dewpoint{Token.substr(slash + 1)};
+	std::string dewpoint{Token.substr(slash + 1)};
 	auto const below{(false == dewpoint.empty()) && (dewpoint[0] == 'M')};
 	if (below)
 		dewpoint.erase(0, 1);
@@ -864,16 +879,17 @@ bool read_descriptor_code(std::string_view const Code, bool &Shallow, bool &Patc
 // what falls: the rain, the drizzle, the snow, the ice. returns: true if the code was one
 bool read_precipitation_code(std::string_view const Code, float const Strength, metar_reading &Reading)
 {
+	using enum precipitation_type;
 	if (Code == "RA" || Code == "DZ" || Code == "UP")
 	{
-		if (Reading.precipitation != precipitation_type::snow)
-			Reading.precipitation = precipitation_type::rain;
+		if (Reading.precipitation != snow)
+			Reading.precipitation = rain;
 		Reading.intensity = std::max(Reading.intensity, Strength * (Code == "DZ" ? 0.4f : 1.f));
 		return true;
 	}
 	if (Code == "SN" || Code == "SG" || Code == "PL" || Code == "IC" || Code == "GS" || Code == "GR")
 	{
-		Reading.precipitation = precipitation_type::snow;
+		Reading.precipitation = snow;
 		Reading.intensity = std::max(Reading.intensity, Strength);
 		return true;
 	}
@@ -1055,9 +1071,9 @@ void write_metar_wind(std::ostringstream &Report, weather_conditions const &Cond
 	auto const direction{Conditions.wind_described ? Conditions.wind_direction : Conditions.cloud_wind_direction};
 	auto const knots{static_cast<int>(std::round((Conditions.wind_described ? Conditions.wind_speed : Conditions.cloud_wind_speed / 1.5f) / KNOTS))};
 	auto const gust{static_cast<int>(std::round(Conditions.wind_gust / KNOTS))};
-	Report << std::setfill('0') << std::setw(3) << static_cast<int>(std::round(direction / 10.f) * 10.f) % 360 << std::setw(2) << std::min(knots, 99);
+	Report << std::format("{:03}{:02}", static_cast<int>(std::round(direction / 10.f) * 10.f) % 360, std::min(knots, 99));
 	if (Conditions.wind_described && (gust >= knots + 5))
-		Report << 'G' << std::setw(2) << std::min(gust, 99);
+		Report << std::format("G{:02}", std::min(gust, 99));
 	Report << "KT ";
 }
 
@@ -1068,7 +1084,7 @@ void write_metar_visibility(std::ostringstream &Report, weather_conditions const
 	if (auto const visibility{fogged ? Conditions.groundfog_visibility : Conditions.visibility}; visibility >= 10000.f)
 		Report << "9999";
 	else
-		Report << std::setw(4) << static_cast<int>(std::round(visibility / 50.f) * 50.f);
+		Report << std::format("{:04}", static_cast<int>(std::round(visibility / 50.f) * 50.f));
 }
 
 // the mark of the intensity of the precipitation: light, moderate (none) or heavy
@@ -1138,7 +1154,7 @@ void write_metar_clouds(std::ostringstream &Report, weather_conditions const &Co
 	{
 		if (layer.coverage < 0.03f)
 			continue;
-		Report << ' ' << metar_amount(layer.coverage) << std::setw(3) << std::clamp(static_cast<int>(std::round(layer.base / FEET / 100.f)), 0, 999);
+		Report << std::format(" {}{:03}", metar_amount(layer.coverage), std::clamp(static_cast<int>(std::round(layer.base / FEET / 100.f)), 0, 999));
 		if (layer.type == cloud_type::cumulonimbus)
 			Report << "CB";
 		else if (layer.type == cloud_type::towering_cumulus)
@@ -1155,11 +1171,11 @@ void write_metar_temperature(std::ostringstream &Report, weather_conditions cons
 	if (!Conditions.temperature.has_value())
 		return;
 	auto const temperature{static_cast<int>(std::round(*Conditions.temperature))};
-	Report << ' ' << (temperature < 0 ? "M" : "") << std::setw(2) << std::abs(temperature) << '/';
+	Report << std::format(" {}{:02}/", temperature < 0 ? "M" : "", std::abs(temperature));
 	if (Conditions.dew_point.has_value())
 	{
 		auto const dewpoint{static_cast<int>(std::round(std::min(*Conditions.dew_point, *Conditions.temperature)))};
-		Report << (dewpoint < 0 ? "M" : "") << std::setw(2) << std::abs(dewpoint);
+		Report << std::format("{}{:02}", dewpoint < 0 ? "M" : "", std::abs(dewpoint));
 	}
 }
 
@@ -1229,6 +1245,7 @@ float fog_range_from_visibility(float const Visibility, float const Overcast)
 
 void world_weather::reset()
 {
+	m_start = kept{};
 	m_scenery.reset();
 	m_scenerytokens.clear();
 	m_surfacewind = glm::vec2{0.f};
@@ -1245,6 +1262,9 @@ void world_weather::reset()
 	m_cloud_offset = glm::dvec2{0.0};
 	m_snow.reset();
 	m_rails.reset();
+	m_water.reset();
+	m_wateryearday = 0;
+	m_waterfog.reset();
 	m_live.reset();
 	m_liveschedule.reset();
 	m_liveapplied = false;
@@ -1357,6 +1377,12 @@ void world_weather::init()
 	// the rails as the weather of the start left them: wet in the rain, iced in a freezing rain, with the leaves of the autumn
 	m_rails.reset();
 	m_rails.settle(surface_weather(), rails_daylight(), rails_leaves());
+	// the ice the winter so far left on the water, unless the description says what there is
+	settle_water();
+	apply_ice();
+	// and the fog the air of the start makes over the water
+	settle_water_fog();
+	m_start = state();
 	WriteLog("Weather: " + to_metar(m_current) + (m_scenery ? " (described)" : " (from the overcast and the fog range)"));
 }
 
@@ -1511,6 +1537,57 @@ weather_conditions mix_conditions(weather_conditions const &From, weather_condit
 
 } // namespace
 
+world_weather::kept world_weather::state() const
+{
+	kept now;
+	now.sky.described_clouds = m_described_clouds;
+	now.sky.described_fog = m_described_fog;
+	now.sky.from = m_from;
+	now.sky.target = m_target;
+	now.sky.transition = m_transition;
+	now.sky.transition_time = m_transition_time;
+	now.sky.live_applied = m_liveapplied;
+	now.sky.cloud_offset = m_cloud_offset;
+	now.sky.time = m_time;
+	if (m_ground_set)
+		now.sky.ground = m_ground;
+	now.snow = m_snow.state();
+	now.rails = m_rails.state();
+	now.ice = m_water.state();
+	return now;
+}
+
+void world_weather::restore(weather_progress const &Progress)
+{
+	m_described_clouds = Progress.described_clouds;
+	m_described_fog = Progress.described_fog;
+	m_from = Progress.from;
+	m_target = Progress.target;
+	m_transition = Progress.transition;
+	m_transition_time = Progress.transition_time;
+	m_current = m_transition > 0.0 ? mix_conditions(m_from, m_target, static_cast<float>(std::clamp(m_transition_time / m_transition, 0.0, 1.0))) : m_target;
+	// the overcast and the fog range of the snapshot are of this weather: nothing else set them (update())
+	m_known_overcast = Global.Overcast;
+	m_known_fogend = Global.fFogEnd;
+	// the next live report changes the weather as any but the first, and leaves the snow and the ice as they are
+	m_liveapplied = Progress.live_applied;
+	m_cloud_offset = Progress.cloud_offset;
+	m_time = Progress.time;
+	if (Progress.ground.has_value())
+	{
+		m_ground = *Progress.ground;
+		m_ground_set = true;
+	}
+}
+
+void world_weather::restore(water_ice::surfaces const &Ice)
+{
+	m_water.state(Ice);
+	// the ice of this day, not to be worked out anew for the date of the snapshot being another than that of the scenery
+	m_wateryearday = simulation::Time.year_day();
+	settle_water_fog();
+}
+
 void world_weather::update(double const Deltatime, glm::dvec3 const &Camera)
 {
 	update_live(Camera, Deltatime > 0.0);
@@ -1650,6 +1727,83 @@ void world_weather::apply_snow()
 	m_current.snow_depth.reset();
 }
 
+void world_weather::apply_ice()
+{
+	if (!m_target.ice_thickness.has_value())
+		return;
+	m_water.set(*m_target.ice_thickness, m_target.ice_snow);
+	WriteLog(std::format("Weather: ice on still water {:.2f} m", *m_target.ice_thickness));
+	// applied once; a later change of the weather keeps the ice as it is then
+	m_target.ice_thickness.reset();
+	m_current.ice_thickness.reset();
+}
+
+void world_weather::settle_water()
+{
+	// the normals of the months at the station of the place, or of the stand-in one
+	auto const place{location()};
+	auto const &station{place ? climate::stations().nearest(place->x, place->y) : climate::default_station()};
+	std::array<water_ice::day, 12> months;
+	std::ranges::transform(station.months, months.begin(), [](climate::month const &Month) { return water_ice::day{Month.temperature_min, Month.temperature_max}; });
+	m_wateryearday = simulation::Time.year_day();
+	auto days{water_ice::season_days(months, m_wateryearday)};
+	// the warm months leave no ice, but the water is as warm as their last weeks made it
+	if (days.empty())
+		days = water_ice::last_days(months, m_wateryearday);
+	// the last days were as today is: a frost colder than the normals, a thaw milder
+	auto today{water_ice::day{Global.AirTemperature, Global.AirTemperature}};
+	if (m_current.temperature_min.has_value() && m_current.temperature_max.has_value())
+		today = water_ice::day{*m_current.temperature_min, *m_current.temperature_max};
+	water_ice::recent_days(days, today);
+	m_water.settle(days, m_snow.depth());
+	if (auto const thickness{m_water.state(water_ice::water_kind::still).thickness}; thickness > 0.f)
+		WriteLog(std::format("Weather: ice on still water {:.2f} m, by the climate of {} up to this day", thickness, station.name));
+}
+
+void world_weather::settle_water(std::span<water_ice::day const> const Days)
+{
+	if (Days.empty())
+		return;
+	m_water.settle(Days, m_snow.depth());
+	WriteLog(std::format("Weather: ice on still water {:.2f} m, by the last {} days at the place", m_water.state(water_ice::water_kind::still).thickness, Days.size()));
+}
+
+void world_weather::settle_water_fog()
+{
+	// the wind of the simulation takes its time to follow the weather, and isn't set at all before the first frame: the wind
+	// of the weather itself, as the snow of the start has it
+	auto air{water_air()};
+	air.wind = glm::length(ground_wind());
+	m_waterfog.settle(air, m_water);
+}
+
+void world_weather::update_water(double const Deltatime, snow_weather const &Weather)
+{
+	// a date set by hand is another winter, or none: the ice of the days before it
+	if (auto const today{simulation::Time.year_day()}; today != m_wateryearday)
+	{
+		if (auto const days{(today - m_wateryearday + 365) % 365}; (m_wateryearday != 0) && (days > 1))
+			settle_water();
+		m_wateryearday = today;
+	}
+	m_water.set_time_scale(m_snow.time_scale());
+	m_water.update(Deltatime, Weather, rails_daylight());
+	m_waterfog.set_time_scale(m_snow.time_scale());
+	m_waterfog.update(Deltatime, water_air(), m_water);
+}
+
+water_fog::air world_weather::water_air() const
+{
+	water_fog::air air;
+	air.temperature = Global.AirTemperature;
+	// the dew point the weather describes, though the night cooled the air past it; without one the likely one of the weather
+	air.dew_point = m_current.dew_point.value_or(dew_point());
+	air.wind = glm::length(m_surfacewind);
+	air.cloudiness = std::clamp(m_current.overcast(), 0.f, 1.f);
+	air.precipitation = std::clamp(Global.Overcast - 1.f, 0.f, 1.f);
+	return air;
+}
+
 std::optional<glm::dvec2> world_weather::live_place(glm::dvec3 const &Camera)
 {
 	auto const origin{georeference::scenery_origin()};
@@ -1660,42 +1814,50 @@ std::optional<glm::dvec2> world_weather::live_place(glm::dvec3 const &Camera)
 	return georeference::to_degrees(*origin, vehicle != nullptr ? vehicle->GetPosition() : Camera);
 }
 
+void world_weather::take_live_report(live_weather::report const &Report)
+{
+	if (false == Report.error.empty())
+	{
+		m_livestatus = "the fetch failed: " + Report.error;
+		WriteLog(std::format("Weather: live weather of {:f}, {:f} not fetched: {}", Report.place.x, Report.place.y, Report.error));
+		// tried again in a minute
+		m_liveschedule.failed(live_weather::wall_clock());
+		return;
+	}
+	// the report read as any other; the place kept for the climate and the sun
+	auto conditions{m_target};
+	auto const place{conditions.location};
+	conditions = weather_conditions{};
+	conditions.location = place;
+	if (false == parse_metar(Report.metar, conditions))
+	{
+		m_livestatus = "the report wasn't understood: " + Report.metar;
+		return;
+	}
+	// the first report comes with the snow lying there and goes at once; the next ones change the weather over two minutes
+	// and leave the snow as the simulation keeps it
+	auto const first{false == m_liveapplied};
+	if (first)
+		conditions.snow_depth = Report.snow_depth;
+	apply(conditions, m_liveapplied ? 120.f : 0.f, m_liveapplied);
+	m_liveapplied = true;
+	// and with the ice the days before it left there, and the fog its air makes over the water
+	if (first)
+	{
+		settle_water(Report.past_days);
+		settle_water_fog();
+	}
+	auto const place_text{std::format("{:.4f}, {:.4f}", Report.place.x, Report.place.y)};
+	m_livestatus = std::string{"Open-Meteo at "} + place_text + ": " + Report.metar;
+	WriteLog("Weather: live weather of " + std::string{place_text} + " (Open-Meteo): " + Report.metar);
+}
+
 void world_weather::update_live(glm::dvec3 const &Camera, bool const Running)
 {
 	if ((Global.WeatherMode != global_settings::weather_mode::live) || EditorModeFlag || (false == live_weather::available()))
 		return;
 	if (auto const report{m_live.take()})
-	{
-		if (false == report->error.empty())
-		{
-			m_livestatus = "the fetch failed: " + report->error;
-			WriteLog(std::format("Weather: live weather of {:f}, {:f} not fetched: {}", report->place.x, report->place.y, report->error));
-			// tried again in a minute
-			m_liveschedule.failed(live_weather::wall_clock());
-		}
-		else
-		{
-			// the report read as any other; the place kept for the climate and the sun
-			auto conditions{m_target};
-			auto const place{conditions.location};
-			conditions = weather_conditions{};
-			conditions.location = place;
-			if (parse_metar(report->metar, conditions))
-			{
-				// the first report comes with the snow lying there and goes at once; the next ones change the weather over two minutes
-				// and leave the snow as the simulation keeps it
-				if (false == m_liveapplied)
-					conditions.snow_depth = report->snow_depth;
-				apply(conditions, m_liveapplied ? 120.f : 0.f, m_liveapplied);
-				m_liveapplied = true;
-				auto const place_text{std::format("{:.4f}, {:.4f}", report->place.x, report->place.y)};
-				m_livestatus = std::string{"Open-Meteo at "} + place_text + ": " + report->metar;
-				WriteLog("Weather: live weather of " + std::string{place_text} + " (Open-Meteo): " + report->metar);
-			}
-			else
-				m_livestatus = "the report wasn't understood: " + report->metar;
-		}
-	}
+		take_live_report(*report);
 	// no new fetch while the simulation stands in a pause; one that became due meanwhile goes out as it runs again
 	if (false == Running)
 		return;
@@ -1705,7 +1867,8 @@ void world_weather::update_live(glm::dvec3 const &Camera, bool const Running)
 	auto const place{live_place(Camera)};
 	if (false == place.has_value())
 		return;
-	m_live.request(*place);
+	// the days before are for the first report only
+	m_live.request(*place, false == m_liveapplied);
 	m_liveschedule.fetched(now, static_cast<double>(Global.WeatherLiveInterval));
 }
 
@@ -1744,13 +1907,14 @@ void world_weather::update_snow(double const Deltatime)
 	auto const weather{surface_weather()};
 	// the kinds of the ice on the wires the settings let the weather lay (physics.weather.glaze, .rimehard, .rimesoft, .wetsnow)
 	auto const &settings{Global.physics_weather};
-	m_snow.wire_ice_kinds[static_cast<int>(glaze)] = settings.glaze;
-	m_snow.wire_ice_kinds[static_cast<int>(rime_hard)] = settings.rime_hard;
-	m_snow.wire_ice_kinds[static_cast<int>(rime_soft)] = settings.rime_soft;
-	m_snow.wire_ice_kinds[static_cast<int>(wet_snow)] = settings.wet_snow;
+	m_snow.set_wire_ice_kind(glaze, settings.glaze);
+	m_snow.set_wire_ice_kind(rime_hard, settings.rime_hard);
+	m_snow.set_wire_ice_kind(rime_soft, settings.rime_soft);
+	m_snow.set_wire_ice_kind(wet_snow, settings.wet_snow);
 	m_snow.update(Deltatime, weather);
-	m_rails.time_scale = m_snow.time_scale;
+	m_rails.set_time_scale(m_snow.time_scale());
 	m_rails.update(Deltatime, weather, rails_daylight(), rails_leaves());
+	update_water(Deltatime, weather);
 }
 
 glm::vec2 world_weather::cloud_velocity() const
@@ -1783,6 +1947,7 @@ void world_weather::apply(weather_conditions const &Conditions, float const Tran
 	if (m_transition <= 0.0)
 		m_current = m_target;
 	apply_snow();
+	apply_ice();
 	write_globals();
 	if (false == Quiet)
 		WriteLog(std::format("Weather: changed to {}{}", to_metar(m_target), m_transition > 0.0 ? std::format(" over {} s", static_cast<int>(m_transition)) : std::string{}));

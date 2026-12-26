@@ -25,7 +25,9 @@ take no space. Whatever a run may write into goes into real folders of its own:
   at them), so the player's own %APPDATA%\MaSzyna\eu07.ini is never read and nothing is written into the player's
   profile;
 - eu07.base.ini: the eu07.ini of the data with the settings that keep a run from writing through the junctions
-  (convertmodels 0, file.binary.terrain no) and the lines of -IniLines after it.
+  (convertmodels 0, file.binary.terrain no), a window that draws nothing (fullscreen no, gfxrenderer null: a run takes
+  neither the user's screen nor the mouse, whose moves would turn the camera the black box records) and the lines of
+  -IniLines after it, which win; a run that is to draw (a measurement, a screenshot) names its renderer there.
 
 python64 (the Python of the game, which the build puts next to the binary) is a junction to the one in -Binaries;
 without it the Python screens don't start. .testgame records where the data is, for the check of Start-TestGame.ps1.
@@ -39,7 +41,7 @@ volumes only: the test folder can't be on FAT or exFAT, and the data can't be on
 .EXAMPLE
 .\New-TestGame.ps1 -Data C:\games\pctga -Destination C:\games\test-foliage -Shaders C:\src\maszyna\shaders `
     -CopyScenery linia053_wrzosy -CopyTextures l61_plants -Binaries C:\src\maszyna\build\bin\RelWithDebInfo `
-    -IniLines 'vsync no', 'fullscreen no'
+    -IniLines 'vsync no', 'gfxrenderer full'
 #>
 param(
     [Parameter(Mandatory = $true)] [string] $Data,
@@ -95,22 +97,32 @@ foreach ($name in $split.Keys) {
 # folders of a run's own output, and the Python of the build
 $skip = @('shaders', 'logs', 'screenshots', 'crashdumps', 'physicslog', 'python64', '.svn')
 
-# a real folder: its files copied (but the excluded ones), the subfolders named in $Copied copied whole, the ones on the
-# way to a named subfolder made the same way, those named in $Own made empty, the other subfolders junctions
-function New-SplitFolder([string] $Source, [string] $Target, [string[]] $Copied, [string[]] $Excluded, [string[]] $Own = @()) {
-    New-Item -ItemType Directory $Target | Out-Null
-    if (-not (Test-Path -LiteralPath $Source)) { return }
+# the files of the folder itself copied, but the excluded ones
+function Copy-FolderFiles([string] $Source, [string] $Target, [string[]] $Excluded) {
     foreach ($file in Get-ChildItem -LiteralPath $Source -File -Force) {
         $left = $false
         foreach ($pattern in $Excluded) { if ($file.Name -like $pattern) { $left = $true } }
         if (-not $left) { Copy-Item -LiteralPath $file.FullName $Target }
     }
+}
+
+# of the paths of subfolders those which lead through the folder of the name, from it on
+function Get-PathsWithin([string] $Name, [string[]] $Paths) {
+    $prefix = $Name + '\'
+    foreach ($path in $Paths) {
+        if ($path.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) { $path.Substring($prefix.Length) }
+    }
+}
+
+# a real folder: its files copied (but the excluded ones), the subfolders named in $Copied copied whole, the ones on the
+# way to a named subfolder made the same way, those named in $Own made empty, the other subfolders junctions
+function New-SplitFolder([string] $Source, [string] $Target, [string[]] $Copied, [string[]] $Excluded, [string[]] $Own = @()) {
+    New-Item -ItemType Directory $Target | Out-Null
+    if (-not (Test-Path -LiteralPath $Source)) { return }
+    Copy-FolderFiles $Source $Target $Excluded
     foreach ($folder in Get-ChildItem -LiteralPath $Source -Directory -Force) {
         $path = Join-Path $Target $folder.Name
-        $prefix = $folder.Name + '\'
-        $within = @(foreach ($copy in $Copied) {
-                if ($copy.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) { $copy.Substring($prefix.Length) }
-            })
+        $within = @(Get-PathsWithin $folder.Name $Copied)
         if ($Copied -contains $folder.Name) { Copy-Item -LiteralPath $folder.FullName $path -Recurse }
         elseif ($within.Count -gt 0) { New-SplitFolder $folder.FullName $path $within @() }
         elseif ($Own -contains $folder.Name) { New-Item -ItemType Directory $path | Out-Null }
@@ -161,6 +173,7 @@ try {
     # later keys win, so the safety settings and the lines of the test come after the shipped ones
     $ini = [System.IO.File]::ReadAllText((Join-Path $Data 'eu07.ini'))
     $ini += "`r`n// test game: nothing written through the junctions into the data`r`nconvertmodels 0`r`nfile.binary.terrain no`r`n"
+    $ini += "// test game: a window that draws nothing, unless -IniLines names a renderer`r`nfullscreen no`r`ngfxrenderer null`r`n"
     foreach ($line in $IniLines) { $ini += "$line`r`n" }
     [System.IO.File]::WriteAllText((Join-Path $Destination 'eu07.base.ini'), $ini)
 }

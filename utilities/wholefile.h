@@ -13,6 +13,7 @@ http://mozilla.org/MPL/2.0/.
 #include <cstdint>
 #include <cstdio>
 #include <memory>
+#include <span>
 #include <string>
 
 // the content of a whole file, kept in memory
@@ -24,7 +25,8 @@ struct whole_file
 
 // reads the whole file with one large read. a file stream reads a file which isn't in the system's cache yet from a
 // hard disk in small pieces, slower (2026-11, .e3d files of a scenario: about 24 MB/s against 38 MB/s for one read).
-// a file which can't be opened or is empty gives no data; a read which stops early gives what was read
+// a file which can't be opened or is empty gives no data, nor does what isn't a regular file (a folder); a read which
+// stops early gives what was read
 whole_file read_whole_file(std::string const &Path);
 
 // a file opened for reads of its parts, each with one unbuffered read, as read_whole_file() reads the whole
@@ -44,8 +46,8 @@ class file_parts
 	{
 		return m_size;
 	}
-	// Size bytes from Offset into Output. false when the file hasn't them all
-	bool read(std::uint64_t Offset, std::size_t Size, void *Output);
+	// fills Output with the bytes from Offset on. false when the file hasn't them all
+	bool read(std::uint64_t Offset, std::span<std::byte> Output);
 
   private:
 	std::FILE *m_file{nullptr};

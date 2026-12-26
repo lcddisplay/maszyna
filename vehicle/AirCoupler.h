@@ -29,7 +29,7 @@ public:
     ///Looks for submodels.
     void Init(std::string const &asName, TModel3d const *Model);
     ///Loads info about coupler.
-    void Load(cParser *Parser, TModel3d *Model);
+    void Load(cParser *Parser, TModel3d const *Model);
     int GetStatus() const;
     // the submodel shown when it's on (a lamp lit); none when it has none
     TSubModel const *PartOn() const { return ModelOn; }
@@ -64,6 +64,16 @@ public:
             On = false;
             xOn = true;
             Update();
+        }
+        else {
+            TurnOn();
+        }
+    };
+    // a lamp lit: dimmed with its xOn model, or with the plain On one when that is missing
+    inline void TurnOnDimmed( bool const Dimmed )
+    {
+        if( Dimmed ) {
+            TurnxOnWithOnAsFallback();
         }
         else {
             TurnOn();

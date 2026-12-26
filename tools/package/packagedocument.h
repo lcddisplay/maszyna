@@ -21,6 +21,9 @@ http://mozilla.org/MPL/2.0/.
 #include <vector>
 
 #include "tools/package/packageevents.h"
+#include "tools/package/packageprefabs.h"
+#include "tools/package/packagerecords.h"
+#include "world/RailProfileFile.h"
 #include "world/worldsource.h"
 
 // a file of the source of the world format opened by eu07-package (docs/world-format-eu07.md, section 13): what it holds, as the tree
@@ -39,6 +42,8 @@ enum class FileKind {
 	scenarioIndex,
 	// a definition of a prefab (ESPF) in the store of the prefabs, source/prefabs/<name>.eu07: shown, the load of the game writes it
 	prefab,
+	// a profile of the rails (ERPF), source/railprofiles/railprofile_<name>.eu07: its points as text, edited as such, with a preview
+	railProfile,
 	// a file of the binary form of another kind, or of a newer version this build can't read
 	otherBinary,
 	// any other text
@@ -56,6 +61,9 @@ struct BinaryHeader {
 };
 // the header of the bytes, none if they aren't of the binary form
 std::optional<BinaryHeader> ReadBinaryHeader(std::string_view bytes);
+
+// whether the text has a word the game reads, comments and white space aside
+bool GameReads(std::string_view text);
 
 // what a node of the tree stands for
 enum class NodeType {
@@ -95,6 +103,8 @@ bool IsUtf8(std::string_view bytes);
 // whether the bytes of a data file are its text in UTF-8, by the game's rule (data_text_to_utf8()): valid UTF-8 without a letter of
 // U+0180 to U+07FF, which two capitals of Windows-1250 in a row (D3 AF, "ÓŻ") make and the texts of the data files don't have
 bool IsDataUtf8(std::string_view bytes);
+// the path with the suffix after its name, or with a number before it (-2, -3...) where a file of that name is there
+std::filesystem::path FreePath(std::filesystem::path const &base, std::string_view suffix);
 std::string Cp1250ToUtf8(std::string_view bytes);
 // false if the text has a character Windows-1250 hasn't
 bool Utf8ToCp1250(std::string_view text, std::string &bytes);
@@ -117,6 +127,41 @@ public:
 	std::vector<RegionEntry> const &Regions() const { return m_regions; }
 	// the node the file opened stands for: the file of a region opened in its package
 	std::size_t FirstNode() const { return m_firstNode; }
+	// whether the statements of the package are kept as records (version 7 on); false for the texts of the versions before and for the
+	// other files
+	bool HoldsRecords() const { return m_kind == FileKind::package && m_packageFile.version >= static_cast<int>(world_source_binary::record_version); }
+	// the version of the format of the file, 0 for a text, and the newest one of its kind, which a save writes. a package is written
+	// whole in the newest version by any save (world_source::package::newest)
+	int FormatVersion() const;
+	int NewestVersion() const;
+	// the newest version among the files of a package, which FormatVersion() gives the oldest of: more than it for a mixture
+	int LatestVersion() const;
+	bool Outdated() const { return FormatVersion() < NewestVersion(); }
+	// what the package holds: its records, the pieces of text with words the game reads, and those with comments alone
+	struct Contents {
+		std::size_t records{0};
+		std::size_t instances{0};
+		std::size_t texts{0};
+		std::size_t comments{0};
+	};
+	Contents Count() const;
+	// what the last save changed on the way to the records, for the author: the words the game reads to no effect, which are in a comment
+	// ahead of their object now, and the statements which stay text, each with the object and the file it is of
+	struct SaveNotes {
+		std::vector<std::string> passed;
+		// the words the game reads as another one, which the record holds, the word in a comment ahead
+		std::vector<std::string> readOtherwise;
+		std::vector<std::string> texts;
+
+		bool Empty() const { return passed.empty() && readOtherwise.empty() && texts.empty(); }
+	};
+	SaveNotes const &Notes() const { return m_notes; }
+	// a region file of the package as it is on the disk (world_source::ReadStoredRegion()); the reason why it can't be read otherwise
+	std::string StoredRegion(std::size_t region, world_source::StoredRegion &result) const;
+	// the header of the file, of the binary form
+	std::optional<BinaryHeader> const &Binary() const { return m_binary; }
+	// why the file can't be shown, empty where it can
+	std::string const &Problem() const { return m_problem; }
 	// why the file is read only, empty if its texts can be edited (a package of a newer version, one which couldn't be read whole,
 	// a file the writer of this build doesn't write the same, ...)
 	std::string const &ReadOnly() const { return m_readOnly; }
@@ -135,14 +180,22 @@ public:
 	// edits not saved, an edit not taken (a character Windows-1250 hasn't) among them
 	bool Dirty() const { return false == m_runEdits.empty() || m_fileEdit.has_value() || false == m_refusedEdits.empty(); }
 	bool Edited(Node const &node) const;
+	// the texts edited and not saved, each run with its name ahead of it, in UTF-8
+	std::string UnsavedText() const;
+	// why an edit isn't taken, which a save waits for; empty where all are
+	std::string RefusedEdit() const { return m_refusedEdits.empty() ? std::string{} : m_refusedEdits.begin()->second; }
 	void Revert();
 	// writes the edits: the package through world_source::write() (the files of the regions edited and the package file, its key
 	// cleared as the editor's patch clears it), a stored file through world_source::StoreFile(), the index through scenario_index::
 	// Write(). refuses while an edit isn't taken, when the file changed on the disk since it was opened, and an edit of a run the
 	// text form couldn't hold (a line of the mark of the runs, the last line end taken away). the first copy of each file replaced in
 	// the session is kept (a package's beside its folder, as <folder>.backup/<file>.bak, so that no backup is taken for a package;
-	// another file's as <file>.bak), and the files are put back when the write fails. returns the empty string on success, the reason why nothing was written otherwise
+	// another file's as <file>.bak), those of a save which changes the version apart, where no later save writes over them
+	// (<folder>.format<version>.backup, <file>.format<version>.bak), and the files are put back when the write fails. returns the empty
+	// string on success, the reason why nothing was written otherwise
 	std::string Save();
+	// the package written whole in the newest version without an edit; nothing for one which is in it
+	std::string SaveNewest();
 	// whether the files of the map of the package are there, from which a compile of the scenario makes the package anew
 	bool MapFilesThere() const;
 
@@ -164,6 +217,52 @@ public:
 	std::string AddEvent(std::string_view statement, std::vector<std::string> &warnings, std::size_t &added);
 	std::string DeleteEvent(std::size_t event);
 
+	// the records of a package, in the texts of its runs as edited (none of another file): its statements of the types of records
+	// (world/worldsourcerecord.h), each made into its fields by the game's own reading
+	RecordIndex const &Records() const;
+	// the record with its words as the window shows them (UTF-8)
+	world_source_record::Record ShownRecord(std::size_t record) const;
+	// the names the record refers to which no record, event or node of the package has, as the window shows them
+	std::vector<std::string> UnknownReferences(world_source_record::Record const &record) const;
+	// what has the name in the package (the window's text of it): the kind of its record, "event", the type of its node; empty for
+	// nothing, where the schema's word for what a field refers to is all there is
+	std::string NamedKind(std::string_view name) const;
+	// what names the record apart from the records which refer to it (RecordIndex::Referrers()): the nodes with its name among their
+	// words, the include directives with it among their parameters, the events which aren't records; each once
+	std::vector<EventCaller> OtherCallers(std::size_t record) const;
+	// the record replaced by the one edited (its words as the window has them), a new one added, the record taken away: an edit of the
+	// run it is in, as the events are (EditEvent()). a record is taken only when its fields are as its form has them and the game's
+	// reading of its type reads its statement to the end (world_source_record::Check()); the statement made of the fields
+	// (world_source_record::Statement()) replaces the bytes of the record alone. a name no record, event or node of the package has
+	// gives a warning. return the empty string on success, the reason why nothing changed otherwise
+	std::string EditRecord(std::size_t record, world_source_record::Record const &edited, std::vector<std::string> &warnings);
+	std::string AddRecord(world_source_record::Record const &record, std::vector<std::string> &warnings, std::size_t &added);
+	std::string DeleteRecord(std::size_t record);
+
+	// the instances of the templates of a package (its include directives, the instance records of a package of version 6) with the
+	// definitions of their templates, from the store of the prefabs of its folder of sceneries or the files of the templates there
+	PrefabIndex const &Prefabs() const;
+	// the values of the parameters of the instance replaced: an edit of the run its directive is in, its directive written anew with
+	// one space between its words. returns the empty string on success, the reason why nothing changed otherwise
+	std::string EditInstance(std::size_t instance, std::vector<std::string> const &parameters);
+	// the instance pointed to another definition of its template: its directive names the template by the name of that definition
+	// (VariantFile()), its values kept, and the definition is noted for the save to name in its instance record. returns the empty
+	// string on success, the reason why nothing changed otherwise
+	std::string RepointInstance(std::size_t instance, std::uint64_t definition);
+	// the instances pointed to it all at once: the index of the prefabs, which every edit of a run drops, is made anew once. nothing
+	// changes where one of them can't be
+	std::string RepointInstances(std::vector<std::size_t> const &instances, std::uint64_t definition);
+	// a template edited stored as a definition of its own (package_tool::StoreDefinition()), the templates it includes by the definitions
+	// this package names, not by those of another one read since
+	std::string StoreDefinition(world_source_prefab_records::Body const &body, std::uint64_t &name) const;
+	// whether a text typed into one of the bytes is written in Windows-1250, as an edit of a run is
+	bool TextIsCp1250(std::string_view bytes) const { return isCp1250(bytes); }
+	// the folder of the sceneries the package is in, empty for none
+	std::filesystem::path SceneryFolder() const;
+
+	// the points of a profile of the rails, as edited; none of another file, or where the text of the edit doesn't read to points
+	std::vector<rail_profile::Point> ProfilePoints() const;
+
 	// the description of the file: its kind, the header of the binary form, what the package file says
 	std::string Describe() const;
 	// the text of the file for a diff: the description and the text a package stands for, the runs of a region with their marks, the
@@ -175,20 +274,38 @@ private:
 	std::string openPackage(std::filesystem::path const &folder, std::filesystem::path const &packageFile, std::filesystem::path const &selected);
 	std::string openBinary(std::string const &bytes);
 	void openPrefab(std::string const &bytes);
+	void openRailProfile(std::string const &bytes);
 	void openStoredScenario(std::string const &bytes);
 	void addRunNodes(std::size_t region);
+	// the runs of the package by the files of its regions
+	void groupRegions(std::filesystem::path const &folder);
+	// why a save would change more than the edit, as the writer of this build writes the package file otherwise; empty when it doesn't
+	std::string writtenOtherwise(std::filesystem::path const &folder, std::string const &bytes);
 	std::string const &originalRun(std::size_t index) const;
 	std::string runReadOnly(std::size_t index) const;
 	std::string checkRunEdits() const;
 	bool isCp1250(std::string_view bytes) const;
 	std::string editedBytes(std::string_view original, std::string_view text, std::string &bytes) const;
 	std::string changedOnDisk() const;
+	void noteRepointed() const;
+	// the definitions the package names noted again, whatever was read since it was opened
+	void noteOwn() const;
+	std::filesystem::path fileBackup() const;
 	std::string backUpOnce(std::filesystem::path const &file, std::filesystem::path const &backup, std::optional<std::string> const &bytes);
 	std::string restoredAfter(std::string const &failure, std::vector<std::pair<std::filesystem::path, std::optional<std::string>>> const &replaced) const;
 	std::string saveFile();
 	std::string savePackage();
+	// the files a save of the package replaces or takes away, with their bytes: all of them for a whole one, the regions given and those of
+	// an older version otherwise
+	std::vector<std::pair<std::filesystem::path, std::optional<std::string>>> replacedFiles(bool whole, std::set<std::pair<bool, std::uint64_t>> const &regions) const;
+	// of a stored file: the version its writes make it again in (PiecedWrites), and why one isn't written as it was opened
+	int storedWrites() const;
+	std::string storedNotWritten() const;
+	// the definitions the instance records of the stored file name noted again, whatever was read since it was opened
+	void noteStored() const;
 	std::string saveStored();
 	std::string saveIndex();
+	std::string saveRailProfile();
 	std::string describePackage() const;
 	std::string describeOpenedRegion() const;
 	std::string const &runText(std::size_t index) const;
@@ -196,8 +313,42 @@ private:
 	std::string runEditRefusal(std::size_t run) const;
 	// the run edited to the text (the edit dropped when it is the original)
 	void setRun(std::size_t run, std::string text);
+	// of a package which keeps records: the pieces of the run as edited, set, and the changes of its text, in their order, made in the
+	// pieces they are of, all in one pass. the empty string on success, the reason why not otherwise
+	std::vector<world_source_record::Piece> const &runPieces(std::size_t run) const;
+	void setPieces(std::size_t run, std::vector<world_source_record::Piece> pieces);
+	struct RunChange {
+		std::size_t begin{0};
+		std::size_t end{0};
+		std::string bytes;
+	};
+	std::string replaceInPieces(std::size_t run, std::vector<RunChange> const &changes);
+	// the text from begin to end of the run replaced, in its pieces where it has them
+	std::string replaceInRun(std::size_t run, std::size_t begin, std::size_t end, std::string_view bytes);
+	std::string replaceInRun(std::size_t run, std::vector<RunChange> const &changes);
+	// the record put into the pieces of the run where a new one goes; its place among them
+	std::size_t insertRecord(std::size_t run, world_source_record::Record record);
+	// a line end ahead of the record where it would run into the piece before the place, or into a comment ending it
+	static void separate(std::vector<world_source_record::Piece> const &pieces, std::size_t place, world_source_record::Record &record);
+	// the words of the record in the encoding of the run; the reason why they can't be otherwise
+	std::string encodedRecord(std::size_t run, world_source_record::Record &record) const;
+	// a statement put into the run at the place, as a record in a package which keeps them
+	std::string addText(std::size_t run, std::size_t place, std::string_view bytes);
+	std::string readPieces();
+	// the pieces of a stored run, its texts taken apart where the game would read them
+	void takePieces(world_source::StoredRunPieces &run, std::vector<world_source_record::Piece> &pieces);
+	std::string saveChanges();
+	// a text as the pieces a save of the newest version makes of it: its statements as records, the directives of the prefabs noted as
+	// their instances. Notes: where what was made of it is told, if anywhere
+	static std::vector<world_source_record::Piece> piecesOf(std::string_view text, std::string_view layer = {}, SaveNotes *notes = nullptr);
+	// takes the notes of the records made since the last time (world_source_record::TakeCensus())
+	static void takeNotes(SaveNotes &notes);
 	// the statement in the encoding of the run, checked; the reason why it isn't taken otherwise
 	std::string checkedStatement(std::size_t run, std::string_view statement, std::string &bytes, std::vector<std::string> &warnings) const;
+	// the statement of the record in the encoding of the run, checked; the reason why it isn't taken otherwise
+	std::string checkedRecord(std::size_t run, world_source_record::Record const &record, std::string &bytes, std::vector<std::string> &warnings) const;
+	// the texts of the runs as edited, for the indexes of the events and of the records
+	std::vector<EventSource> runSources() const;
 
 	FileKind m_kind{FileKind::text};
 	std::filesystem::path m_path;
@@ -217,12 +368,25 @@ private:
 	world_source::RegionFile m_regionFile;
 	// the edited texts of the runs, by their places in the order of the package (or among the runs of a region opened alone)
 	std::map<std::size_t, std::string> m_runEdits;
+	// of a package which keeps records: the pieces of the runs edited, whose texts are those above
+	std::map<std::size_t, std::vector<world_source_record::Piece>> m_pieceEdits;
+	// the texts of the runs as the files hold them, where their pieces give another one: texts of an earlier version made into records
+	std::map<std::size_t, std::string> m_storedTexts;
+	// those told of the last save, and those made since: as the package was opened, and as it is written
+	SaveNotes m_notes;
+	SaveNotes m_made;
 
 	// of a definition of a prefab: what it is made of, as the description lists it
 	std::string m_prefabFacts;
 	// of a stored file: its name and bytes; of a definition of a prefab: its template; of the index and a text: its bytes
 	std::string m_storedName;
 	std::string m_bytes;
+	// of a stored file: whether it holds records (version 7: the files of the catenary, the terrain files), which a save makes again of
+	// the edited text
+	world_source::StoredRecords m_storedRecords{world_source::StoredRecords::none};
+	// of a stored file: the version it was written in. one of version 8 is written again with the instance records of the templates
+	// its records named (world_source_prefab::Noted()), as the compile wrote it
+	std::uint32_t m_storedVersion{0};
 	std::optional<std::string> m_fileEdit;
 	// of a stored file and of the index: the bytes of the file as it was opened, which a save checks the disk against
 	std::string m_fileBytes;
@@ -233,7 +397,15 @@ private:
 	// the files whose first copy of the session was made
 	std::set<std::filesystem::path> m_backedUp;
 	// the events of the runs as edited, made when asked after an edit
-	mutable std::optional<EventIndex> m_events;
+	mutable std::optional<EventIndex> m_events; // NOSONAR(cpp:S8379): a document is used by one thread, of the window or of the command
+	// the records of the runs as edited, made when asked after an edit
+	mutable std::optional<RecordIndex> m_records; // NOSONAR(cpp:S8379): a document is used by one thread, of the window or of the command
+	// the instances of the templates of the runs as edited, made when asked after an edit
+	mutable std::optional<PrefabIndex> m_prefabs; // NOSONAR(cpp:S8379): a document is used by one thread, of the window or of the command
+	// the definitions the instance records of the package named as it was opened, by their templates
+	std::map<std::string, std::uint64_t, std::less<>> m_definitions;
+	// the definitions the instances were pointed to (RepointInstance()), noted again after each read of the package before the save
+	std::vector<std::pair<std::string, std::uint64_t>> m_repointed;
 };
 
 } // namespace package_tool
