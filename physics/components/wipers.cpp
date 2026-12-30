@@ -298,6 +298,26 @@ void Wipers::stepDragged(Arm &arm, double const target, double const dt) const
 	arm.position = arm.returning ? std::max(goal, arm.position - step) : std::min(goal, arm.position + step);
 }
 
+bool Wipers::electricByHand(Arm const &arm, int const wiper, bool const active) const
+{
+	if (config.drive != WiperDrive::electric || wiper >= controlCount)
+	{
+		return false;
+	}
+	// left out of the park position by hand, cut off from its supply, or parked and switched off
+	return (arm.byHand && arm.position > 0.0) || cutOff[wiper] || (false == active && arm.position <= 0.0);
+}
+
+void Wipers::stepHandle(Arm &arm, int const wiper, double const dt) const
+{
+	if (handleDrag[wiper].has_value())
+	{
+		stepDragged(arm, *handleDrag[wiper], dt);
+		return;
+	}
+	stepByHand(arm, handleHeld[wiper], dt);
+}
+
 std::vector<WiperMotion> const &Wipers::Update(WiperSupply const &supply, double const dt)
 {
 	motions.assign(arms.size(), WiperMotion{});
@@ -311,12 +331,24 @@ std::vector<WiperMotion> const &Wipers::Update(WiperSupply const &supply, double
 			// the air stops it where it is; its handle moves it then
 			arm.outTimer += dt;
 			arm.parkTimer += dt;
-			if (wiper < controlCount && handleDrag[wiper].has_value())
+			if (wiper < controlCount)
 			{
-				stepDragged(arm, *handleDrag[wiper], dt);
-				continue;
+				stepHandle(arm, wiper, dt);
 			}
-			stepByHand(arm, wiper < controlCount && handleHeld[wiper], dt);
+			continue;
+		}
+		if (electricByHand(arm, wiper, active))
+		{
+			// the motor leaves it: the handle moves it, and where the handle leaves it out of the park position the motor
+			// leaves it until the handle brings it back
+			arm.outTimer += dt;
+			arm.parkTimer += dt;
+			auto const before{arm.position};
+			stepHandle(arm, wiper, dt);
+			if (arm.position != before)
+			{
+				arm.byHand = arm.position > 0.0;
+			}
 			continue;
 		}
 		arm.handle = Handle::none;
