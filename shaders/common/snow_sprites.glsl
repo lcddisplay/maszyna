@@ -387,7 +387,7 @@ snow_layer_s snCompose(vec2 uv, vec2 span, float pixelUV)
 // 1 + the list (0 the flakes, 1 .. SN_GRIDS the grids of the lumps) times 16 + the cell around the texel (0 .. 8: 1 - the column
 // offset + 3 * (1 - the row offset)), 0 after the last one (a layer cleared to zeros lists nothing). the glass lays only those at
 // its pixels, sharp from the atlas as when it laid all of the cells around itself, at a fraction of the cost
-const int SN_REFS = 6;    // the top ones, the listing stops when full (sixteen fit in the four uint; 8 if thick snow shows gaps)
+const int SN_REFS = 8;    // the top ones, the listing stops when full (sixteen fit in the four uint; 6 showed gaps in thick snow)
 // which of the sprites at a texel get listed does not hang on what lies over them (the cover of the sprites over it changes
 // as the snow grows, and the sprites under it would come and go): of the cells of a list touching the texel those of the lowest
 // rank, fixed per cell, so the texels side by side keep the same sprites
@@ -566,6 +566,43 @@ bool snSpan(uint slot, vec2 uv, out vec2 span)
         }
     }
     return false;
+}
+
+// the picture of the snow of the glass with the layer (water_snowbake.comp lays it, mat_snow_windscreen.frag reads it): the snow
+// laid together as the glass did at its pixels, kept in two layers of rgba8 (the colour divided by SN_BAKE_RGB and the cover; the
+// bend of the picture behind, 0.5 + it divided by SN_BAKE_BEND, its weight and the blur) and a picture of rgba16f beside it (the
+// relief and the light let through, as they are: the glints of the light on the snow), over the rectangle of the uv of the
+// layer, at twice its texels each way (~0.5 mm of the glass) as far as the pictures hold them
+const float SN_BAKE_RGB = 1.25;   // the tone of the snow goes a little over 1
+const float SN_BAKE_BEND = 3.0;   // the bend of a pixel: up to ~1.4 each way
+
+// the texels of the picture across and down for the layer of Layer texels
+uvec2 snBakeSize(uvec2 layer)
+{
+    float s = min(2.0, min(float(WATER_BAKE_WIDTH) / float(max(layer.x, 1u)), float(WATER_BAKE_HEIGHT) / float(max(layer.y, 1u))));
+    return uvec2(clamp(floor(vec2(layer) * s), vec2(4.0), vec2(WATER_BAKE_WIDTH, WATER_BAKE_HEIGHT)));
+}
+
+// the snow laid together kept in the two layers of the picture (C0, C2) and in the picture of the relief (C1)
+void snBakeEncode(snow_layer_s s, out vec4 c0, out vec4 c1, out vec4 c2)
+{
+    c0 = vec4(s.rgb / SN_BAKE_RGB, s.a);
+    c1 = vec4(s.n, s.tr);
+    c2 = vec4(s.bend / SN_BAKE_BEND + 0.5, s.bendA, s.haze);
+}
+
+// and taken back
+snow_layer_s snBakeDecode(vec4 c0, vec4 c1, vec4 c2)
+{
+    snow_layer_s s;
+    s.rgb = c0.rgb * SN_BAKE_RGB;
+    s.a = c0.a;
+    s.n = c1.xyz;
+    s.tr = c1.w;
+    s.bend = (c2.xy - 0.5) * SN_BAKE_BEND;
+    s.bendA = c2.z;
+    s.haze = c2.w;
+    return s;
 }
 
 #endif

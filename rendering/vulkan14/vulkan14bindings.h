@@ -97,7 +97,10 @@ constexpr std::uint32_t EXPOSURE_SSBO = 36;
 // the snow lying around the camera (gfx.snow, gfx::SnowDrifts): the cells of its drifts, worked out from the maps of the occlusion of
 // the sky (snow_drift.comp, snow_settle.comp), which the shading lays the snow by and the surface of the drifts is drawn with
 constexpr std::uint32_t SNOW_CELLS_TEX = 37;
-constexpr std::uint32_t PASS_BINDING_COUNT = 38;
+// the picture of the snow of the glass with the layer (gfx::windscreen_water, water_snowbake.comp), read by the glasses of the snow
+constexpr std::uint32_t WATER_SNOW_BAKE_TEX = 38;
+constexpr std::uint32_t WATER_SNOW_RELIEF_TEX = 39;
+constexpr std::uint32_t PASS_BINDING_COUNT = 40;
 // the offsets of the bindings above with dynamic offsets, in the order of the bindings
 constexpr std::uint32_t PASS_DYNAMIC_OFFSETS = 6;
 // the textures of a material take the bindings of their units (#pragma texture(name, unit, ...)), 0 .. MAX_TEXTURES - 1

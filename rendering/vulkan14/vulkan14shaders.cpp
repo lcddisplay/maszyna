@@ -1008,6 +1008,8 @@ std::string binding_preamble(bool const Raytracing)
 	define("SNOW_WAKE_TEX", SNOW_WAKE_TEX);
 	define("EXPOSURE_SSBO", EXPOSURE_SSBO);
 	define("SNOW_CELLS_TEX", SNOW_CELLS_TEX);
+	define("WATER_SNOW_BAKE_TEX", WATER_SNOW_BAKE_TEX);
+	define("WATER_SNOW_RELIEF_TEX", WATER_SNOW_RELIEF_TEX);
 	define("PASS_BINDING_COUNT", PASS_BINDING_COUNT);
 	define("MATERIAL_TEXTURE_FIRST", MATERIAL_TEXTURE_FIRST);
 	define("CL_CLUSTER_UBO", CL_CLUSTER_UBO);
@@ -1098,6 +1100,9 @@ std::string binding_preamble(bool const Raytracing)
 	define("WATER_SNOW_WORD", gl::WATER_SNOW_WORD, "U");
 	define("WATER_LAYER_INFO_WORD", gl::WATER_LAYER_INFO_WORD, "U");
 	define("WATER_LAYER_WORD", gl::WATER_LAYER_WORD, "U");
+	define("WATER_BAKE_WIDTH", gl::WATER_BAKE_WIDTH);
+	define("WATER_BAKE_HEIGHT", gl::WATER_BAKE_HEIGHT);
+	define("WATER_BAKE_BANDS", gl::WATER_BAKE_BANDS);
 	define("CAB_PROBE_SH_SIZE", static_cast<unsigned int>(gl::CAB_PROBE_SH_SIZE));
 	define("CAB_PROBE_SH_GROUP_SIZE", static_cast<unsigned int>(gl::CAB_PROBE_SH_GROUP_SIZE));
 	return preamble;
